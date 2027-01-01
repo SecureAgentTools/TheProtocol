@@ -30,6 +30,8 @@ import { useAuthStore } from '@/stores/auth'
 import { usePermissions } from '@/composables/usePermissions'
 import { feeCollectorAdminService } from '@/services/api/feeCollectorAdmin'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
+import { useI18n } from '@/composables/useI18n'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import { useLogger } from '@/composables/useLogger'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
@@ -39,6 +41,7 @@ import { navItemByPath } from '@/services/nav/navTable'
 const router = useRouter()
 const route = useRoute()
 const ui = useUIStore()
+const { t } = useI18n()
 const auth = useAuthStore()
 const perms = usePermissions()
 // a door opens only where the registry says the room is there: the lock page only where staking_enabled is true
@@ -402,11 +405,8 @@ async function executeSlash() {
   slashBusy.value = true
   try {
     if (ps.kind === 'mint') {
-      const result = await feeCollectorAdminService.mint({
-        target_agent_did: ps.targetDid,
-        amount: ps.amount,
-        reason: ps.reason,
-      })
+      const issue = { target_agent_did: ps.targetDid, amount: ps.amount, reason: ps.reason }
+      const result = await keptSend('treasury.mint', JSON.stringify(issue), k => feeCollectorAdminService.mint(issue, k))
       ui.showSuccess?.(
         'Issuance complete',
         `${ps.amount} ${localCurrency.value} → ${shortDid(ps.targetDid)} · tx ${result.transaction_id}`,
@@ -426,7 +426,8 @@ async function executeSlash() {
   } catch (e: unknown) {
     const err = e as { response?: { data?: { detail?: string } }; message?: string }
     const msg = err?.response?.data?.detail || err?.message || 'Slash command failed'
-    ui.showError?.('Slash command failed', msg)
+    const notKnown = keptFailureText(e, t)
+    ui.showError?.(notKnown ? t('keptKey.title', 'Outcome not known') : 'Slash command failed', notKnown ?? msg)
     log.warn('executeSlash failed', e)
   } finally {
     slashBusy.value = false

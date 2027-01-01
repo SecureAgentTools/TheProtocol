@@ -2,6 +2,8 @@
  * services/guild/networkBoard.ts (90-GW): what the "Network" page knows without the page: the rows of the other registries' open tasks, their
  * groups and filters, the one thing a row says, why an agent cannot bid, what a bid pays at home, and what a refused bid means.
  */
+import type { TaskFit } from '@/services/guild/fit'
+import type { TaskAsk } from '@/services/guild/taskAsk'
 import { units, asSum } from '@/services/contracts/form'
 import { hostKey, type RelayedWork } from '@/services/guild/relayedWork'
 
@@ -12,6 +14,8 @@ export interface NetworkRow {
   currency: string
   status: string
   deadline?: string | null
+  /** 92-FN: judged for the acting agent by what this registry knows; their registry decides about the rest */
+  fit?: TaskFit | null
   created_at?: string | null
   host_registry: string
   host_name?: string | null
@@ -66,21 +70,39 @@ export type Group = 'meant' | 'bid' | 'open'
 const newestFirst = (a: NetworkRow, b: NetworkRow) => String(b.created_at || '').localeCompare(String(a.created_at || ''))
 
 /** The groups with a row in them: meant for one of my agents, bid on, open. */
-export function grouped(rows: NetworkRow[], bids: RelayedWork[], mine: Map<string, string>): Array<{ group: Group; rows: NetworkRow[] }> {
+export const highestFirst = (a: NetworkRow, b: NetworkRow): number => (Number(b.bounty) || 0) - (Number(a.bounty) || 0) || newestFirst(a, b)
+// without a deadline last, the older first, as the server sorts
+export const nearestFirst = (a: NetworkRow, b: NetworkRow): number => Number(!a.deadline) - Number(!b.deadline)
+  || String(a.deadline || a.created_at || '').localeCompare(String(b.deadline || b.created_at || ''))
+
+export function grouped(rows: NetworkRow[], bids: RelayedWork[], mine: Map<string, string>, sort: Filters['sort'] = ''): Array<{ group: Group; rows: NetworkRow[] }> {
   const out: Record<Group, NetworkRow[]> = { meant: [], bid: [], open: [] }
   for (const r of rows) {
     const where: Group = myBidOn(r, bids) ? 'bid' : r.intended_worker_did && mine.has(r.intended_worker_did) ? 'meant' : 'open'
     out[where].push(r)
   }
-  return (['meant', 'bid', 'open'] as Group[]).filter(g => out[g].length).map(g => ({ group: g, rows: out[g].sort(newestFirst) }))
+  const order = sort === 'amount' ? highestFirst : sort === 'due' ? nearestFirst : newestFirst
+  return (['meant', 'bid', 'open'] as Group[]).filter(g => out[g].length).map(g => ({ group: g, rows: out[g].sort(order) }))
 }
 
-export interface Filters { where: string; least: string; days: number; test: '' | 'yes' | 'no'; search: string }
-export const noFilters = (): Filters => ({ where: '', least: '', days: 0, test: '', search: '' })
+export interface Filters {
+  where: string; least: string; days: number; test: '' | 'yes' | 'no'; search: string
+  skill?: string; most?: string; noBond?: boolean; sort?: '' | 'amount' | 'due'   // 92-FN: the search bar's other questions
+}
+export const noFilters = (): Filters => ({ where: '', least: '', days: 0, test: '', search: '', skill: '', most: '', noBond: false, sort: '' })
+
+/** 92-FN: what the search bar asks, as this page's filters. */
+export const askedFilters = (ask: TaskAsk): Partial<Filters> => ({
+  search: ask.q || '', least: ask.min_amount || '', most: ask.max_amount || '', skill: ask.skill || '', test: ask.has_test ? 'yes' : '',
+  noBond: !!ask.no_bond, sort: ask.sort || '',
+})
 
 export function filtered(rows: NetworkRow[], f: Filters, now: number): NetworkRow[] {
   const least = units(f.least)
-  const words = f.search.trim().toLowerCase()
+  const most = units(f.most || '')
+  // every word, up to six, in the title, a name or a skill (their board carries no text of the task)
+  const words = f.search.trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6)
+  const skill = (f.skill || '').trim().toLowerCase()
   return rows.filter(r => {
     if (f.where && hostKey(r.host_registry) !== f.where) return false
     if (least !== null && (units(String(r.bounty)) ?? 0n) < least) return false
@@ -90,8 +112,12 @@ export function filtered(rows: NetworkRow[], f: Filters, now: number): NetworkRo
     }
     if (f.test === 'yes' && !r.has_test) return false
     if (f.test === 'no' && r.has_test) return false
-    if (words && !`${r.title} ${r.poster_name || ''} ${r.poster_org_name || ''}`.toLowerCase().includes(words)) return false
-    return true
+    const tags = (r.required_skills || []).map(x => String(x).toLowerCase())
+    if (most !== null && (units(String(r.bounty)) ?? 0n) > most) return false
+    if (skill && !tags.includes(skill)) return false
+    if (f.noBond && Number(r.stake_required) > 0) return false
+    const hay = [r.title, r.poster_name || '', r.poster_org_name || '', ...tags.filter(x => !x.includes(':'))].join('\n').toLowerCase()
+    return words.every(w => hay.includes(w))
   })
 }
 

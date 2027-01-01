@@ -59,7 +59,7 @@ def _pending():
                            saga_state="INITIATED", saga_last_step_at=None, dispute_id=7,
                            defendant_did="did:theprotocol:x:d", requested_amount=Decimal("2"),
                            origin_registry_url="https://origin.example.test", slashed_amount=None,
-                           slashed_at=None, slash_tx_id=None)
+                           slashed_at=None, slash_tx_id=None, origin_takes_parts=False)
 
 
 async def _audit(**kw):

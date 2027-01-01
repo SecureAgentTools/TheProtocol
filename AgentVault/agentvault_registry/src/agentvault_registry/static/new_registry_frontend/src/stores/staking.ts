@@ -4,6 +4,7 @@ import { ref, computed } from 'vue'
 import { stakingApi } from '@/services'
 import { stakingRewardsApi, type RewardDistribution, type AutoCompoundSettings, type RewardProjection, type StakingTier } from '@/services/api/stakingRewards'
 import { useAuthStore } from './auth'
+import { keptSend } from '@/services/money/keptSend'
 
 export const useStakingStore = defineStore('staking', () => {
   // State
@@ -167,8 +168,9 @@ export const useStakingStore = defineStore('staking', () => {
     error.value = null
     
     try {
-      // Real API call - stakingApi.stake already expects the params object
-      const result = await stakingApi.stake(params)
+      // 92-UK: the press after a lost answer asks with the same key, so nothing is locked twice
+      const who = useAuthStore().activeAgent?.did ?? ''
+      const result = await keptSend('staking.stake', JSON.stringify([who, params.amount, params.lockPeriod]), k => stakingApi.stake(params, k))
       
       // Refresh lock figures (updates StakingView)
       await fetchMyStakingStats()
@@ -203,7 +205,8 @@ export const useStakingStore = defineStore('staking', () => {
       const unstakeAmount = amount || position.amount
       
       // Pass the amount to unlock
-      const result = await stakingApi.unstake(positionId, unstakeAmount)
+      const who = useAuthStore().activeAgent?.did ?? ''
+      const result = await keptSend('staking.unstake', JSON.stringify([who, positionId, unstakeAmount]), k => stakingApi.unstake(positionId, unstakeAmount, k))
       
       // Remove position from list
       positions.value = positions.value.filter(p => p.id !== positionId)

@@ -3480,6 +3480,47 @@
    "parser": "only_true",
    "default": "false",
    "note": "Per listing: the treasury market maker quotes it (one row per listing)."
+  },
+  {
+   "name": "MEMORY_MODE",
+   "component": "registry",
+   "type": "mode",
+   "values": [
+    "off",
+    "on"
+   ],
+   "other": "off",
+   "default": "off",
+   "refusal": "every memory call is refused with 409 memory_off",
+   "note": "A memory for agents, in lanes (services/memory_store)."
+  },
+  {
+   "name": "MEMORY_MAX_LANES",
+   "component": "registry",
+   "type": "number",
+   "default": "20",
+   "note": "Memory lanes one account may have."
+  },
+  {
+   "name": "MEMORY_MAX_ENTRIES",
+   "component": "registry",
+   "type": "number",
+   "default": "2000",
+   "note": "Memory entries one account may have."
+  },
+  {
+   "name": "MEMORY_WRITES_PER_DAY",
+   "component": "registry",
+   "type": "number",
+   "default": "200",
+   "note": "Memory writes one agent may make in 24 hours."
+  },
+  {
+   "name": "MEMORY_STATES_PER_AGENT",
+   "component": "registry",
+   "type": "number",
+   "default": "1000",
+   "note": "Memory states of its own one agent may keep, all its roles together."
   }
  ],
  "config": [

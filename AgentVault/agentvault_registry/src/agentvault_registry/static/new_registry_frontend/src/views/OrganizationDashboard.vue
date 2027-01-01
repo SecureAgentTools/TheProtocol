@@ -20,6 +20,7 @@ import { escapeHtml } from '@/utils/escapeHtml'
 import { leaveBody, organizationLeft, type LeftOrganization } from '@/services/orgMove'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 
 import CreateOrganizationModal from '@/components/organizations/CreateOrganizationModal.vue'
 import EditOrganizationModal from '@/components/organizations/EditOrganizationModal.vue'
@@ -639,19 +640,26 @@ async function confirmTreasuryAction() {
   const k = treasuryActionKind.value
   if (!orgId || !sym || !k) return
   treasuryActionBusy.value = true
+  // 92-UK: what this act is, so that the press after a lost answer asks with the same key
+  const act = (...what: unknown[]) => JSON.stringify([orgId, sym, ...what])
   try {
     if (k === 'dividend') {
-      await exchangeService.treasuryDividend(orgId, sym, taPerShare.value)
+      const perShare = taPerShare.value
+      await keptSend('org.dividend', act(perShare), key => exchangeService.treasuryDividend(orgId, sym, perShare, key))
     } else if (k === 'buyback') {
-      await exchangeService.treasuryBuyback(orgId, sym, taQty.value as number, taLimitPrice.value)
+      const shares = taQty.value as number, at = taLimitPrice.value
+      await keptSend('org.buyback', act(shares, at), key => exchangeService.treasuryBuyback(orgId, sym, shares, at, key))
     } else if (k === 'transfer') {
-      await exchangeService.treasuryTransfer(orgId, sym, taDestDid.value.trim(), taAmount.value, taReserveFloor.value || undefined)
+      const to = taDestDid.value.trim(), amount = taAmount.value, floor = taReserveFloor.value || undefined
+      await keptSend('org.transfer', act(to, amount, floor), key => exchangeService.treasuryTransfer(orgId, sym, to, amount, floor, key))
     } else if (k === 'sweep') {
-      await exchangeService.treasurySweep(orgId, sym, taDestDid.value.trim().toUpperCase(), taAmount.value)
+      const to = taDestDid.value.trim().toUpperCase(), amount = taAmount.value
+      await keptSend('org.sweep', act(to, amount), key => exchangeService.treasurySweep(orgId, sym, to, amount, key))
     } else if (k === 'refloat') {
       await exchangeService.treasuryRefloat(orgId, sym, taQty.value as number, taOfferPrice.value || undefined)
     } else if (k === 'sell') {
-      await exchangeService.treasurySell(orgId, sym, taQty.value as number, taOrderType.value, taOrderType.value === 'limit' ? taLimitPrice.value : undefined)
+      const shares = taQty.value as number, how = taOrderType.value, at = how === 'limit' ? taLimitPrice.value : undefined
+      await keptSend('org.sell', act(shares, how, at), key => exchangeService.treasurySell(orgId, sym, shares, how, at, undefined, key))
     } else if (k === 'mm') {
       await exchangeService.treasuryMMSet(orgId, sym, { enabled: taMmEnabled.value, spread_bps: taMmSpread.value, quote_qty: taMmQty.value })
     } else if (k === 'rebate') {
@@ -672,7 +680,8 @@ async function confirmTreasuryAction() {
     if (k === 'rebate' || k === 'mmseat' || k === 'fees') await loadMarketMakers(sym)
     await loadTreasury()
   } catch (e: any) {
-    uiStore.showError('Treasury action failed', e?.response?.data?.detail || e?.message || 'Could not complete the treasury action')
+    const notKnown = keptFailureText(e, t)
+    uiStore.showError(notKnown ? t('keptKey.title', 'Outcome not known') : 'Treasury action failed', notKnown ?? (e?.response?.data?.detail || e?.message || 'Could not complete the treasury action'))
   } finally {
     treasuryActionBusy.value = false
   }
@@ -932,16 +941,6 @@ function memberProcurementCap(member: OrganizationMember): { text: string; overr
   const unlimited = !d || Number.isNaN(d) || d <= 0
   return { text: unlimited ? 'Unlimited' : String(s.procurement_limit_default), overridden: false, unlimited }
 }
-
-/** The viewer's OWN cap ('' = unlimited) — the work-order form shows what will bind. */
-const myProcurementCapText = computed<string>(() => {
-  const s = orgSettings.value
-  const myId = String(orgStore.currentUserId ?? '')
-  const overrides = (s.procurement_limits && typeof s.procurement_limits === 'object') ? s.procurement_limits : {}
-  const raw = myId && myId in overrides ? overrides[myId] : s.procurement_limit_default
-  const v = Number(raw)
-  return v > 0 && !Number.isNaN(v) ? String(raw) : ''
-})
 
 const editingCapMember = ref<OrganizationMember | null>(null)
 const capDraft = ref<string | number>('')
@@ -2115,7 +2114,6 @@ async function executeDeleteOrg() {
               v-if="org && orgAccount?.source === 'org'"
               :org-id="org.id"
               :can-manage="canManageTreasury"
-              :my-cap="myProcurementCapText"
               :agent-names="agentNameByDid"
               :open-order="askedOrder"
               @open-agents="activeTab = 'agents'"

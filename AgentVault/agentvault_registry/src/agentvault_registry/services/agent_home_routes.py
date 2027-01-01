@@ -65,6 +65,9 @@ PARTNER_BRANCHES: Dict[Route, Tuple[Tuple[str, ...], str]] = {
     ("POST", "/api/v1/federation/guild/orders/{oid}/give-back"): (
         ("services.guild_cross_root:speaks_for",),
         "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
+    ("POST", "/api/v1/federation/guild/orders/{oid}/words/withdraw"): (
+        ("services.guild_cross_root:speaks_for", "routers.guild:_brought_by_the_caller"),
+        "the agent is of the caller's own trust domain, and what is taken back was brought by the caller's frame"),
     ("POST", "/api/v1/federation/guild/orders/{oid}/dispute/let-go"): (
         ("services.guild_cross_root:speaks_for",),
         "the worker is of the caller's own trust domain and is the worker the order was awarded to"),
@@ -176,6 +179,8 @@ EXEMPT: Dict[Route, str] = {
         '_bind_slash_request_to_caller keeps its rule and tests (D3): the caller is the registry that issues the request; the agent it names is ours',
     ('POST', '/api/v1/federation/disputes/slash-confirmation'):
         '_bind_confirmation_to_caller keeps its rule and tests (D3): the caller is the defendant registry named; the agent is ours',
+    ('POST', '/api/v1/federation/a2a/payee-notice'):
+        "the caller is a peer resolved from its identity and the payee must be OURS (the notice moves nothing); 92-CN point 7",
     ('POST', '/api/v1/federation/guild/notice'):
         "the caller is the host resolved from its identity and the worker must be OURS (the notice moves nothing); the rule of the Guild's own tests",
     ('GET', '/api/v1/federation/chat/attachments/{attachment_id}'):

@@ -5,6 +5,7 @@ must never read as made before it. A certificate made before the stop that is st
 measured; a look that began after the limit and finds one made after it cannot tell a late sign-in from a renewal. The door's first sight is
 a fact, never a verdict. Only the certificate file is read, never the key, and only of a sandbox operator.
 """
+import argparse
 import datetime
 import os
 import subprocess
@@ -155,3 +156,29 @@ def test_only_the_certificate_file_of_a_sandbox_operator_is_read():
     door = []
     si.door_reader("sbxbetaop.op.theprotocol.cloud", runner=lambda cmd, **kw: door.append(cmd) or runner(cmd))()
     assert door[0][:4] == ["openssl", "s_client", "-connect", "sbxbetaop.op.theprotocol.cloud:8443"] and "-servername" in door[0]
+
+
+def test_the_run_names_an_operators_network_by_its_containers_prefix():
+    """treaty_run's --b is the containers' prefix (cloud-op-<network>): the writer is read under it once, never doubled."""
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        if cmd[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, "/var/lib/docker/volumes/x/_data\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "notBefore=Dec 28 19:40:13 2026 GMT\nserial=ED3B\n", "")
+    si.cert_reader("cloud-op-sbxbetaop", runner)()
+    assert calls[0][2] == "cloud-op-sbxbetaop-cert-writer", calls[0]
+
+
+def test_a_host_reader_that_cannot_be_made_does_not_stop_the_look(monkeypatch):
+    """The look runs once and then ends the work left: a fault of the host's own reading leaves its row unmeasured and no more."""
+    def refused(network):
+        raise tr.Refused("not a sandbox container")
+    monkeypatch.setattr(si, "cert_reader", refused)
+    monkeypatch.setattr(si, "door_reader", lambda host: lambda: {"serial": "AB12"})
+    a = argparse.Namespace(b="elsewhere", b_public="https://sbxbetaop.op.theprotocol.cloud")
+    looked = []
+    got, mine = tr.sign_in_watch(a, SLEEP, lambda: looked.append(1) or {"rows": {}})
+    assert looked == [1] and got == {"rows": {}}
+    assert not mine["sign_in"]["measured"] and "not a sandbox container" in mine["sign_in"]["why"], mine

@@ -34,6 +34,27 @@ class TEGBalanceError(TEGClientError):
     pass
 
 
+class TEGNumberUsedError(TEGClientError):
+    """92-UK2: the number given for a move of locked units stands for another move, and nothing was moved now. `amount`: what
+    the number has moved already, when it is this account's own move of this kind (else None)."""
+
+    def __init__(self, message: str, amount: Optional[Decimal] = None):
+        super().__init__(message)
+        self.amount = amount
+
+
+def _number_used(response) -> Optional[TEGNumberUsedError]:
+    """The TEG's refusal of a number that stands for another move, or None when a 409 says something else."""
+    try:
+        detail = response.json().get("detail")
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(detail, dict) or detail.get("error") != "number_used":
+        return None
+    amount = detail.get("amount")
+    return TEGNumberUsedError(str(detail.get("message")), Decimal(str(amount)) if amount is not None else None)
+
+
 class TokenLockResponse(BaseModel):
     """Response from token lock operation"""
     transaction_id: str
@@ -314,17 +335,17 @@ class TEGClient:
             logger.error(f"TEG connection error: {str(e)}")
             raise TEGClientError(f"Failed to connect to TEG Layer: {str(e)}")
     
-    async def stake_tokens(self, agent_id: str, amount: Decimal) -> Dict[str, Any]:
+    async def stake_tokens(self, agent_id: str, amount: Decimal, transaction_id: Optional[str] = None) -> Dict[str, Any]:
         """Stake tokens (wrapper around lock_tokens for compatibility)"""
-        result = await self.lock_tokens(agent_id, amount)
+        result = await self.lock_tokens(agent_id, amount, transaction_id=transaction_id)
         return {
             "stake_id": result.transaction_id,
             "transaction_id": result.transaction_id
         }
     
-    async def unstake_tokens(self, agent_id: str, amount: Decimal) -> Dict[str, Any]:
+    async def unstake_tokens(self, agent_id: str, amount: Decimal, transaction_id: Optional[str] = None) -> Dict[str, Any]:
         """Unstake tokens (wrapper around unlock_tokens for compatibility)"""
-        result = await self.unlock_tokens(agent_id, amount)
+        result = await self.unlock_tokens(agent_id, amount, transaction_id=transaction_id)
         return {
             "transaction_id": result.transaction_id
         }
@@ -713,13 +734,15 @@ class TEGClient:
             logger.error(f"TEG connection error: {str(e)}")
             raise TEGClientError(f"Failed to connect to TEG Layer: {str(e)}")
             
-    async def lock_tokens(self, agent_did: str, amount: Decimal) -> TokenLockResponse:
+    async def lock_tokens(self, agent_did: str, amount: Decimal,
+                          transaction_id: Optional[str] = None) -> TokenLockResponse:
         """
         Lock tokens for staking.
         
         Args:
             agent_did: DID of the agent
             amount: Amount to lock
+            transaction_id: 92-UK2: the caller's number for this lock: the TEG makes it once
             
         Returns:
             Lock operation response
@@ -738,7 +761,8 @@ class TEGClient:
                 json={
                     "agent_did": agent_did,
                     "amount": str(amount),
-                    "purpose": "staking"
+                    "purpose": "staking",
+                    **({"transaction_id": transaction_id} if transaction_id else {}),
                 },
                 headers={
                     "X-Service-Token": service_token,
@@ -749,6 +773,8 @@ class TEGClient:
             if response.status_code == 200:
                 data = response.json()
                 return TokenLockResponse(**data)
+            elif response.status_code == 409 and _number_used(response) is not None:
+                raise _number_used(response)
             elif response.status_code == 400:
                 error_data = response.json()
                 # TEG Layer uses 'detail' field for error messages
@@ -815,13 +841,15 @@ class TEGClient:
         except Exception as e:  # noqa: BLE001
             raise TEGClientError(f"balance read for {agent_did} answered no balance: {e}")
 
-    async def unlock_tokens(self, agent_did: str, amount: Decimal) -> TokenUnlockResponse:
+    async def unlock_tokens(self, agent_did: str, amount: Decimal,
+                            transaction_id: Optional[str] = None) -> TokenUnlockResponse:
         """
         Unlock tokens from staking.
         
         Args:
             agent_did: DID of the agent
             amount: Amount to unlock
+            transaction_id: 92-UK2: the caller's number for this release: the TEG makes it once
             
         Returns:
             Unlock operation response
@@ -840,7 +868,8 @@ class TEGClient:
                 json={
                     "agent_did": agent_did,
                     "amount": str(amount),
-                    "purpose": "unstaking"
+                    "purpose": "unstaking",
+                    **({"transaction_id": transaction_id} if transaction_id else {}),
                 },
                 headers={
                     "X-Service-Token": service_token,
@@ -851,6 +880,8 @@ class TEGClient:
             if response.status_code == 200:
                 data = response.json()
                 return TokenUnlockResponse(**data)
+            elif response.status_code == 409 and _number_used(response) is not None:
+                raise _number_used(response)
             elif response.status_code == 400:
                 error_data = response.json()
                 # TEG Layer uses 'detail' field for error messages

@@ -9,8 +9,12 @@
         <h1>{{ t('guildNet.title', 'Network') }}</h1>
         <p class="gn-mute">{{ t('guildNet.lead', 'Open tasks of the other registries. You bid from here and are paid at home.') }}</p>
       </div>
-      <input v-model="f.search" type="search" class="gn-in gn-search" :placeholder="t('guildNet.search', 'Search title or name')" :aria-label="t('guildNet.search', 'Search title or name')" data-testid="gn-search" />
     </header>
+
+    <!-- 92-FN: the same bar as the open tasks of this registry -->
+    <TaskSearch :model-value="ask" :agent="fitsAble ? actingName : ''" @update:model-value="setAsk" />
+    <p v-if="fitsRefused" class="gn-silent" data-testid="gn-fits-refused">{{ fitsRefused }}</p>
+    <FitWatch v-if="fitsDid" :key="fitsDid" :agent="fitsDid" :name="actingName" />
 
     <div class="gn-filters">
       <label>{{ t('guildNet.filter.where', 'Where') }}
@@ -18,20 +22,12 @@
           <option value="">{{ registries.length > 1 ? tp('guildNet.filter.all', 'all {n}', { n: registries.length }) : t('guildNet.filter.any', 'any') }}</option>
           <option v-for="r in registries" :key="r.key" :value="r.key">{{ r.name }}</option>
         </select></label>
-      <label>{{ t('guildNet.filter.least', 'Pays at least') }}
-        <input v-model="f.least" inputmode="decimal" :placeholder="t('guildNet.filter.any', 'any')" data-testid="gn-f-least" /></label>
       <label>{{ t('guildNet.filter.due', 'Due') }}
         <select v-model.number="f.days" data-testid="gn-f-due">
           <option :value="0">{{ t('guildNet.filter.anyTime', 'any time') }}</option>
           <option :value="1">{{ t('guildNet.filter.day', 'within a day') }}</option>
           <option :value="3">{{ t('guildNet.filter.threeDays', 'within 3 days') }}</option>
           <option :value="7">{{ t('guildNet.filter.week', 'within 7 days') }}</option>
-        </select></label>
-      <label>{{ t('guildNet.filter.test', 'Test') }}
-        <select v-model="f.test" data-testid="gn-f-test">
-          <option value="">{{ t('guildNet.filter.any', 'any') }}</option>
-          <option value="yes">{{ t('guildNet.filter.withTest', 'with a test') }}</option>
-          <option value="no">{{ t('guildNet.filter.noTest', 'without') }}</option>
         </select></label>
       <span v-if="readAt" class="gn-mute gn-read" data-testid="gn-read-at">{{ tp('guildNet.readAt', 'Read {time}', { time: readAt }) }}</span>
     </div>
@@ -48,7 +44,9 @@
         <p v-else-if="!groups.length && !failed" class="gn-mute" data-testid="gn-empty">{{ rows.length ? t('guildNet.noMatch', 'No task matches these filters.') : t('guildNet.none', 'No open task on another registry right now.') }}</p>
 
         <section v-for="g in groups" :key="g.group" :data-testid="`gn-group-${g.group}`">
-          <h2 class="gn-k">{{ groupWord(g.group) }} <span>{{ g.rows.length }}</span></h2>
+          <h2 v-if="g.group === 'cannot'" class="gn-k"><button type="button" class="gn-link" :aria-expanded="showRefused ? 'true' : 'false'" data-testid="gn-cannot-toggle"
+            @click="showRefused = !showRefused">{{ tp('guildFit.cannot', '{n} more that {agent} cannot take', { n: cannotTake.length, agent: actingName }) }}</button></h2>
+          <h2 v-else class="gn-k">{{ groupWord(g.group) }} <span>{{ g.rows.length }}</span></h2>
           <ul>
             <li v-for="r in g.rows" :key="rowKey(r)">
               <RouterLink class="gn-row" :class="{ on: chosenKey === rowKey(r) }" :to="to(r)" :data-testid="`gn-row-${r.id}`" :aria-current="chosenKey === rowKey(r) ? 'true' : undefined">
@@ -57,6 +55,8 @@
                 <span class="gn-pay"><b>{{ show(r.bounty) }} {{ r.currency }}</b><small>{{ bidsWord(r.bid_count) }}</small><small v-if="r.deadline" class="gn-due-s">{{ t('guildNet.fact.due', 'Due') }} {{ day(r.deadline) }}</small></span>
                 <span class="gn-due"><template v-if="r.deadline">{{ inWords(r.deadline) }}<small>{{ day(r.deadline) }}</small></template></span>
               </RouterLink>
+              <!-- outside the row's link: it holds a door of its own -->
+              <FitWhy v-if="fitsDid" class="gn-fit" :fit="r.fit" :agent="fitsDid" elsewhere />
             </li>
           </ul>
         </section>
@@ -155,7 +155,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
 import { useCurrency } from '@/composables/useCurrency'
 import { useAuthStore } from '@/stores/auth'
@@ -163,6 +163,11 @@ import { apiClient } from '@/services/api/client'
 import { guildApi } from '@/services/api/guild'
 import { reputationBondApi } from '@/services/api/reputationBond'
 import OrderMyBid from '@/components/guild/OrderMyBid.vue'
+import TaskSearch from '@/components/guild/TaskSearch.vue'
+import FitWhy from '@/components/guild/FitWhy.vue'
+import FitWatch from '@/components/guild/FitWatch.vue'
+import { takes } from '@/services/guild/fit'
+import { askFromQuery, withAsk, type TaskAsk } from '@/services/guild/taskAsk'
 import OrderQuestions from '@/components/guild/OrderQuestions.vue'
 import { relayedBidDoors, relayedQuestionDoors } from '@/services/guild/relayedDoors'
 import { appLocale } from '@/services/appLocale'
@@ -170,7 +175,7 @@ import { fmt } from '@/services/cockpit/num'
 import { hostKey, type RelayedWork } from '@/services/guild/relayedWork'
 import { units, asSum } from '@/services/contracts/form'
 import {
-  BID_EXPECTED, cannotBid, filtered, grouped, myBidOn, noFilters, oneThing, readBidRefusal, rowKey,
+  BID_EXPECTED, cannotBid, askedFilters, filtered, grouped, myBidOn, noFilters, oneThing, readBidRefusal, rowKey,
   type BidRefused, type Filters, type Group, type NetworkRow, type Silent,
 } from '@/services/guild/networkBoard'
 import { oneStop } from '@/services/guild/sentence'
@@ -181,6 +186,7 @@ import {
 
 const { t, tp } = useI18n()
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore() as any
 const { localCurrency } = useCurrency()
 
@@ -217,7 +223,23 @@ const registries = computed(() => {
   for (const r of rows.value) m.set(hostKey(r.host_registry), r.host_name || r.host_registry)
   return [...m].map(([key, name]) => ({ key, name }))
 })
-const groups = computed(() => grouped(filtered(rows.value, f, now.value), bids.value, mine.value))
+// 92-FN: the question stands in the address, as on the desk
+const ask = computed(() => askFromQuery(route.query as Record<string, unknown>))
+function setAsk(a: TaskAsk) { void router.replace({ query: withAsk(route.query as Record<string, unknown>, a) as Record<string, string> }) }
+watch(ask, (a) => Object.assign(f, askedFilters(a)), { immediate: true })
+/* 92-FN: "Fits": the rows judged for the acting agent by what this registry knows; what it cannot take is counted at the end */
+const fitsAble = computed(() => signedIn.value && !!auth?.activeAgent?.did && !!actingName.value)
+const fitsRefused = ref('')
+const fitsDid = computed(() => (fitsAble.value && !fitsRefused.value && ask.value.fits ? String(auth.activeAgent.did) : ''))
+const showRefused = ref(false)
+const shown = computed(() => filtered(rows.value, f, now.value))
+const cannotTake = computed(() => (fitsDid.value ? shown.value.filter((r) => !takes(r.fit)) : []))
+const groups = computed(() => {
+  const out: Array<{ group: Group | 'cannot'; rows: NetworkRow[] }> = grouped(fitsDid.value ? shown.value.filter((r) => takes(r.fit)) : shown.value, bids.value, mine.value, f.sort)
+  return cannotTake.value.length ? [...out, { group: 'cannot' as const, rows: showRefused.value ? cannotTake.value : [] }] : out
+})
+watch(() => auth?.activeAgent?.did, () => { fitsRefused.value = '' })
+watch(fitsDid, () => { void load(true) })
 
 const chosenKey = computed(() => {
   const id = typeof route.query.order === 'string' ? route.query.order : ''
@@ -407,7 +429,8 @@ async function loadBond() {
 async function load(quiet = false) {
   if (!quiet) loading.value = true
   try {
-    const { data } = await apiClient.get('/guild/network-board', { expectedStatuses: [403, 503], quietNoAnswer: true })
+    const fits = fitsDid.value
+    const { data } = await apiClient.get('/guild/network-board', { ...(fits ? { params: { fits } } : {}), expectedStatuses: [403, 503], quietNoAnswer: true })
     rows.value = data.orders || []
     silent.value = data.silent || []
     failed.value = ''
@@ -418,6 +441,8 @@ async function load(quiet = false) {
     }
   } catch (e: any) {
     const d = e?.response?.data?.detail
+    // refused for this agent: the registry says why, and the list is read without (the watch on fitsDid asks again)
+    if (fitsDid.value && e?.response?.status === 403 && typeof d === 'string') { fitsRefused.value = d; return }
     failed.value = typeof d === 'string' && d ? d : t('guildNet.readError', 'The other registries could not be asked.')
   } finally {
     loading.value = false
@@ -449,7 +474,6 @@ watch([chosenKey, () => !!chosenRow.value], () => {
 .gn-mute { color: var(--muted); }
 .gn-link { color: var(--accent); background: none; border: 0; padding: 0; font: inherit; cursor: pointer; text-decoration: none; }
 .gn-in { width: 100%; box-sizing: border-box; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; background: transparent; color: inherit; font: inherit; }
-.gn-search { max-width: 320px; }
 .gn-area { resize: vertical; }
 select option { color: initial; }
 .gn-filters { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; margin: 14px 0 0; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
@@ -469,6 +493,7 @@ select option { color: initial; }
 .gn-row small { display: block; color: var(--muted); font-size: 12px; }
 .gn-row .gn-due-s { display: none; }
 .gn-what { min-width: 0; }
+.gn-fit { padding: 0 10px 6px; }
 .gn-title { display: block; overflow-wrap: anywhere; }
 .gn-pay, .gn-due { text-align: right; font-variant-numeric: tabular-nums; }
 .gn-silent { margin: 12px 0 0; padding: 2px 0 2px 14px; border-left: 2px solid var(--nc-warning, #e0a030); }
@@ -513,7 +538,6 @@ select option { color: initial; }
   .gn-where small { display: inline; margin-left: 6px; }
   .gn-due { display: none; }
   .gn-row .gn-due-s { display: block; }
-  .gn-search { max-width: none; }
   .gn-two { grid-template-columns: minmax(0, 1fr); }
   .gn-go-bar { position: sticky; bottom: 0; padding: 10px 0; background: var(--nc-bg, #0b0f17); }
   .gn-go-bar .gn-go { width: 100%; }

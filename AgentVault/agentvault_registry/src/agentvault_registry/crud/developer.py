@@ -223,6 +223,7 @@ async def create_api_key(
     key_sha256: Optional[str] = None,
     scopes: Optional[list] = None,
     expires_at: Optional[datetime.datetime] = None,
+    made_by_key_id: Optional[int] = None,
 ) -> Optional[models.DeveloperApiKey]:
     """Create a new API key for a developer.
 
@@ -240,6 +241,7 @@ async def create_api_key(
             is_active=True,
             scopes=scopes if scopes else ["*"],
             expires_at=expires_at,
+            made_by_key_id=made_by_key_id,
             created_at=datetime.datetime.now(datetime.timezone.utc)
         )
 
@@ -259,6 +261,24 @@ async def create_api_key(
         await db.rollback()
         logger.error(f"Error creating API key for developer ID {developer_id}: {e}", exc_info=True)
         return None
+
+async def revoke_keys_made_by(db: AsyncSession, developer_id: int, key_id: int) -> List[int]:
+    """92-CN: switches off every key of this developer that the key made, and those they made; the ids it switched off. A key
+    revoked earlier is still walked through: what it made is the first key's too. The caller commits."""
+    K = models.DeveloperApiKey
+    rows = (await db.execute(select(K.id, K.made_by_key_id, K.is_active).where(K.developer_id == developer_id))).all()
+    made, todo = {key_id}, [key_id]
+    while todo:
+        maker = todo.pop()
+        for row in rows:
+            if row.made_by_key_id == maker and row.id not in made:
+                made.add(row.id)
+                todo.append(row.id)
+    off = [row.id for row in rows if row.id in made and row.id != key_id and row.is_active]
+    if off:
+        await db.execute(update(K).where(K.id.in_(off)).values(is_active=False))
+    return off
+
 
 async def get_api_key_row_by_plain_key(db: AsyncSession, plain_key: str) -> Optional[models.DeveloperApiKey]:
     """AL-4: return the DeveloperApiKey ROW (not the developer) for scope

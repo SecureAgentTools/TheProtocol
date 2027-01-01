@@ -130,6 +130,7 @@ ACT_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("GET", _ORDER),
         ("POST", _ORDER + "/bid"),
         ("POST", _ORDER + "/submit"),
+        ("POST", _ORDER + "/words/withdraw"),                   # 92-CN: what a deleted account's agent wrote there
         ("POST", _ORDER + "/changes/stays"),                    # V0691 91-CH: the worker's answer to a round
         ("POST", _ORDER + "/give-back"),                        # V0691 91-CH2: the worker gives the work back
         ("POST", _ORDER + "/dispute/let-go"),                   # V0691 91-CH2: the worker lets a dispute go
@@ -151,7 +152,8 @@ ACT_ROUTES: Dict[str, Tuple[Tuple[str, str], ...]] = {
         ("GET", r"/api/v1/federation/contracts-for-peer"),
         ("POST", r"/api/v1/federation/contract-command"),
     ),
-    A2A: (),
+    # 92-CN point 7: the payer's registry tells the payee's home that a payment its agent took up ran out
+    A2A: (("POST", r"/api/v1/federation/a2a/payee-notice"),),
     AUDIT_GRANTS: (
         ("POST", r"/api/v1/federation/audit-read"),
     ),

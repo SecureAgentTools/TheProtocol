@@ -38,6 +38,7 @@ import { useCurrency } from '@/composables/useCurrency'
 import QuantumCard from '@/components/quantum/QuantumCard.vue'
 import { useQuantumWorkloads } from '@/composables/useQuantumWorkloads'
 import { quantumParams } from '@/services/quantum/quantumCard'
+import FitWatch from '@/components/guild/FitWatch.vue'
 import PhysicalCard from '@/components/physical/PhysicalCard.vue'
 import ComputeCard from '@/components/compute/ComputeCard.vue'
 import { usePhysicalProfiles } from '@/composables/usePhysicalProfiles'
@@ -1110,6 +1111,9 @@ onMounted(async () => {
                listed. OWNER ONLY, deliberately: an admin can SEE hidden agents in
                order to moderate, but whether someone else's agent appears in
                discovery is not an operator's call, and the backend 403s it. -->
+          <!-- 92-FN: told of new tasks this agent may bid on -->
+          <FitWatch v-if="isListingOwner && agentDid" :agent="agentDid" :name="agentName" class="ov-section ov-section--spaced" />
+
           <div v-if="isListingOwner" class="ov-section ov-section--spaced" data-testid="agd-listing">
             <div class="ov-section-label">{{ t('agentDetails.listing', 'DISCOVERY LISTING') }}</div>
             <div class="ov-listing">

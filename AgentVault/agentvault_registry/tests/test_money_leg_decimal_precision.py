@@ -13,8 +13,8 @@ while the proven rail (`services/escrow.py::escrow_deposit`) posts `str(amount)`
 money legs and are fixed here: the deletion forfeiture, two dispute slashes in
 `federation_disputes.py`, and the slash + compensation pair in `crud_disputes.py`.
 
-⚠ THE FIFTH IS DELIBERATE AND MUST NOT BE "FIXED". `federation_disputes.py` ~:637 passes
-`amount=str(float(slashed_amount))` into `fund_reward_via_waterfall`, and its own comment says
+⚠ THE FIFTH IS DELIBERATE AND MUST NOT BE "FIXED". `services/reward_funding.py::pay_complainant` passes
+`amount=str(float(amount))` for a whole amount into `fund_reward_via_waterfall`, and its own comment says
 why: the durable Idempotency-Key's body hash must stay compatible with pre-roll cache entries.
 Changing it would turn a replay into a 409 param-hash mismatch. This ratchet pins that site as
 UNCHANGED, so the exception cannot be silently swept away by a future sweep — and so that the
@@ -74,7 +74,7 @@ def test_no_amount_in_an_outgoing_body_is_truncated_through_float(relpath):
 
 def test_the_waterfall_compatibility_site_is_left_alone():
     """The documented exception. If this goes red, someone swept it — read its comment first."""
-    src = (_ROOT / "routers" / "federation_disputes.py").read_text()
+    src = (_ROOT / "services" / "reward_funding.py").read_text()     # pay_complainant since V0692 92-CN
     tree = ast.parse(src)
     kw_float = [
         n.lineno for n in ast.walk(tree)

@@ -15,6 +15,7 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import FederationOperationsPanel from '@/components/federation/FederationOperationsPanel.vue'
 import FederationDirectoryPanel from '@/components/federation/FederationDirectoryPanel.vue'
+import LedgerPartnersLine from '@/components/federation/LedgerPartnersLine.vue'
 // §pass-N (2026-05-21) — flagship polish pass for Network tab.
 import PeerHoverPopover from '@/components/federation/PeerHoverPopover.vue'
 import PeerOrb from '@/components/federation/PeerOrb.vue'
@@ -1845,6 +1846,9 @@ function drawerTabLabel(key: string): string {
       <span>{{ tp('partnerIdentity.banner', 'Network identities not renewed in time: {n}. Open the network and check the connection.', { n: (kpis.bundlesOverdue || 0) + (kpis.bundlesCritical || 0) }) }}</span>
       <button class="fed-drift-action" @click="filter = lateTier">{{ t('partnerIdentity.bannerShow', 'Show the networks') }}</button>
     </div>
+
+    <!-- V0692 92-CN point 6: who the ledger lacks or lost; the component says nothing when nobody is -->
+    <LedgerPartnersLine v-if="canFederation" @changed="loadTopology" />
 
     <!-- KPI row -->
     <!-- §FESUITE (the loading sweep): the figures wait for the topology's own read; a 0 says "none". -->

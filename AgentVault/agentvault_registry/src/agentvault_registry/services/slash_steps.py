@@ -12,7 +12,8 @@ here, under its move's key, in the transaction that makes it (the slash_steps ta
           once both moved: a release asked again under the same key releases nothing, and asks the TEG again only for
           the moves not confirmed, under their own keys;
   liquid  once the TEG confirmed the move, on a connection of its own (a decision that stops or waits later rolls its
-          own transaction back; the record of a move the TEG made must stay).
+          own transaction back; the record of a move the TEG made must stay). V0692 92-CN: a move whose answer was
+          lost is recorded as asked and not done (`planned`), so that the next decision asks for exactly it again.
 A drain that finds a step made counts what it made and makes it no second time (slash_order._drain_agent).
 Steps are recorded on a real database session; a test's stand-in session (not an AsyncSession) holds no table.
 """
@@ -51,7 +52,8 @@ class _Foreign:
 # this slash, and the caller takes nothing for the step
 FOREIGN = _Foreign()
 
-_COLUMNS = "key, slash_ref, agent_did, source, amount, planned, unlocked, penalty, penalty_moved, done, tx_id, detail"
+_COLUMNS = ("key, slash_ref, agent_did, source, amount, planned, unlocked, penalty, penalty_moved, done, tx_id, detail, "
+            "at")
 
 
 @dataclass
@@ -171,6 +173,23 @@ async def record_apart(bind: Any, key: str, slash_ref: str, agent_did: str, sour
         return False
 
 
+async def settle_apart(bind: Any, key: str, *, amount: Any = None, tx_id: str = "") -> None:
+    """V0692 92-CN: a liquid move asked again, on a connection of its own: with `amount`, it was made and is recorded so;
+    without, the ledger refused it, so nothing was made under the key and the record goes. Never raises: a record that
+    stays not done is asked for again."""
+    try:
+        async with AsyncSession(bind=bind) as side:
+            if amount is None:
+                await side.execute(text("DELETE FROM slash_steps WHERE key = :k AND source = 'liquid' AND NOT done"),
+                                   {"k": key})
+            else:
+                await side.execute(text("UPDATE slash_steps SET amount = :a, done = true, tx_id = :tx, updated_at = now() "
+                                        "WHERE key = :k"), {"k": key, "a": Decimal(str(amount)), "tx": tx_id or None})
+            await side.commit()
+    except Exception as e:  # noqa: BLE001
+        logger.error("[SlashSteps] the record of step %s could not be settled (%s)", key, type(e).__name__)
+
+
 async def finish(db: AsyncSession, key: str, *, amount: Any, penalty_moved: Any, done: bool, tx_id: str = "") -> None:
     """Writes what a release's moves to the treasury moved (in the caller's transaction)."""
     await db.execute(text(
@@ -184,6 +203,9 @@ async def finish(db: AsyncSession, key: str, *, amount: Any, penalty_moved: Any,
 STEPS_MADE_WORDS = ("This slash already took {taken} in a decision that stopped before it ended. It is not closed as if "
                     "nothing was taken: approve it again, and the decision makes only the steps not yet made and ends "
                     "the slash.")
+STEPS_NOT_KNOWN_WORDS = ("This slash asked the ledger to move {asked} and got no answer, so whether that was made is not "
+                         "known. It is not closed as if nothing was taken: approve it again, and the decision asks for "
+                         "exactly that move again.")
 STEPS_UNREADABLE_WORDS = ("The records of this slash's steps could not be read, so whether it already took something is "
                           "not known. It is not closed now: read it again.")
 
@@ -204,7 +226,7 @@ async def made_for(db: Any, *refs: str) -> Any:
     try:
         async with db.begin_nested():
             rows = (await db.execute(text(
-                f"SELECT {_COLUMNS}, at FROM slash_steps WHERE slash_ref = ANY(CAST(:r AS text[])) ORDER BY at, key"),
+                f"SELECT {_COLUMNS} FROM slash_steps WHERE slash_ref = ANY(CAST(:r AS text[])) ORDER BY at, key"),
                 {"r": [str(r)[:300] for r in refs]})).all()
     except Exception as e:  # noqa: BLE001
         logger.error("[SlashSteps] the records of slash %s could not be read (%s)", ", ".join(refs), type(e).__name__)
@@ -237,4 +259,8 @@ def refusal(steps: Any) -> Optional[str]:
     if steps is UNREADABLE:
         return STEPS_UNREADABLE_WORDS
     took = taken(steps)
-    return STEPS_MADE_WORDS.format(taken=words(took)) if took else None
+    if took:
+        return STEPS_MADE_WORDS.format(taken=words(took))
+    # V0692 92-CN: a move whose answer was lost may have been made
+    open_moves = [f"{s.planned} of {s.agent_did}'s units" for s in steps if s.source == "liquid" and not s.done]
+    return STEPS_NOT_KNOWN_WORDS.format(asked="; ".join(open_moves)) if open_moves else None

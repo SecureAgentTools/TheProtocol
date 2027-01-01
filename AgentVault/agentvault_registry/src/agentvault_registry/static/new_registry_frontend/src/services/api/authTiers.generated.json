@@ -2,8 +2,8 @@
  "version": 2,
  "source": "agentvault_registry/core/auth_tiers.py (the FastAPI dependency tree, registration order)",
  "counts": {
-  "a": 261,
-  "e": 141,
+  "a": 262,
+  "e": 149,
   "d": 11
  },
  "routes": [
@@ -763,6 +763,41 @@
    "a"
   ],
   [
+   "POST",
+   "/api/v1/memory/start",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/memory/read",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/memory/search",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/memory/roles",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/memory/write",
+   "e"
+  ],
+  [
+   "POST",
+   "/api/v1/memory/confirm",
+   "e"
+  ],
+  [
+   "PUT",
+   "/api/v1/agents/me/sessions/{role}",
+   "a"
+  ],
+  [
    "GET",
    "/api/v1/workflow-templates/mine",
    "e"
@@ -1266,6 +1301,16 @@
    "POST",
    "/api/v1/guild/orders/{oid}/room",
    "a"
+  ],
+  [
+   "GET",
+   "/api/v1/guild/orders/{oid}/who",
+   "e"
+  ],
+  [
+   "GET",
+   "/api/v1/guild/skills",
+   "e"
   ],
   [
    "GET",

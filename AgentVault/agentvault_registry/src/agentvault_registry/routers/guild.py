@@ -19,7 +19,7 @@ import logging
 import os
 import secrets
 from decimal import ROUND_DOWN, Decimal, localcontext
-from typing import Annotated, Any, Callable, Dict, List, Literal, Optional
+from typing import Annotated, Any, Callable, Dict, List, Literal, Mapping, Optional
 
 import httpx
 import time
@@ -32,8 +32,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models
 from agentvault_registry.database import get_db, get_db_context
 from agentvault_registry.security import (admin_credential, get_current_agent, get_current_developer, get_current_developer_optional,
+                                          get_current_developer_unified,
                                           require_admin_flag, read_presented_permit)
 from agentvault_registry.security import get_current_actor_for_read_optional  # V0651 (s): an agent reader
+from agentvault_registry.security import get_current_actor_for_read_or_key  # 92-FN: who asks what fits an agent
 from agentvault_registry.security import get_current_actor_for_read  # V0688 88-TD: the caller's own relayed work
 from agentvault_registry.services import escrow as _escrow_rail, escrow_end, guild_escrow, guild_reputation, open_transfers, spend_taken, step_notices, step_outbox
 from agentvault_registry.services.promise_stop import payer_stopped  # 89-LH
@@ -43,6 +45,11 @@ from agentvault_registry.services import contract_ways, order_ways, work_proposa
 from agentvault_registry.services import guild_settlement as _gs  # V0687 87-SP: by which rules a disputed order is split
 from agentvault_registry.services import guild_cross_root as _gcr  # V0687 87-TG: work for an agent of a partner network
 from agentvault_registry.services import agent_home as _home
+from agentvault_registry.services import guild_bid_rules as _br  # 92-FN: what refuses a bid
+from agentvault_registry.services import guild_match  # 92-FN: what a list of tasks can be asked
+from agentvault_registry.services import guild_fit  # 92-FN: why a task fits an agent, and who could do it
+from agentvault_registry.services import guild_fit_watch  # 92-FN: the owner's switch for a notice
+from agentvault_registry.services.guild_bid_rules import bid_changes_max as _bid_changes_max, order_target_org as _order_target_org
 from agentvault_registry.services.agent_home_routes import asks_agent_home
 from agentvault_registry.services import treaty_held  # V0687 87-TG: how an administrator ends such work when its room is gone
 from agentvault_registry.services import funds_hold  # V0682 82-FH: a payout of a held account's set-aside value waits
@@ -848,6 +855,7 @@ async def _post_order(body: OrderPostIn, agent: models.Agent, db: AsyncSession, 
                             detail="The post took too long and its deposit goes back, so nothing was posted. Post it again in a minute.")
     await db.commit()
     _emit("GuildOrderPosted", oid, {"poster": agent.did, "bounty": str(bounty), "currency": currency})
+    guild_fit_watch.after_post(oid)          # 92-FN: the agents an owner asked to be told about
     logger.info("[GUILD] order %s posted by %s bounty=%s %s (escrowed)", oid, agent.did, bounty, currency)
     out = {"order_id": oid, "status": "open", "bounty": float(bounty), "currency": currency,
            "fee_bps": _fee_bps(), "deadline": deadline.isoformat() if deadline else None,
@@ -946,43 +954,120 @@ async def _name_order_room(oid: str, body: OrderRoomIn, agent: models.Agent, db:
 # ── discover ─────────────────────────────────────────────────────────────────
 # 90-GD: the order lists page by the work list's own cursor (services/work_items), the row (created_at, id) the next page starts below, never by
 # an offset: an order posted between two pages would shift every row and show one twice
-def _page_after(cursor: Optional[str]) -> Optional[tuple]:
+def _page_after(cursor: Optional[str], sort: Optional[str] = None) -> Optional[tuple]:
     """(created_at, order id) from a `next_cursor` of an order list; None without a cursor. Anything else is refused, never read as the first page."""
     if cursor is None:
         return None
     from agentvault_registry.services import work_items
     try:
-        at, key = work_items.decode_cursor(cursor)
+        *mark, key = guild_match.decode(sort, cursor)
         kind, _, oid = key.partition(":")
         if kind != "order" or not oid:
             raise work_items.WorkItemsRefusal(422, "cursor", "cursor: not one this read gave (ask again without it for the first page)")
     except work_items.WorkItemsRefusal as e:
         raise HTTPException(e.status_code, detail=e.sentence)
-    return at, oid
+    except guild_match.Refused as e:
+        raise HTTPException(422, detail=str(e))
+    return (*mark, oid)
 
 
-def _next_cursor(rows, limit: int) -> Optional[str]:
+def _next_cursor(rows, limit: int, sort: Optional[str] = None) -> Optional[str]:
     """The cursor behind the page's last row, when one more row was read than the page holds; None at the end."""
     if len(rows) <= limit:
         return None
-    from agentvault_registry.services import work_items
-    return work_items.encode_cursor(rows[limit - 1]["created_at"], "order:" + rows[limit - 1]["id"])
+    last = rows[limit - 1]
+    return guild_match.encode(sort, "order:" + last["id"], created=last["created_at"], amount=last.get("bounty"), due=last.get("deadline"))
 
 
 @router.get("/api/v1/guild/orders", summary="Discover open tasks")
-async def list_orders(status_filter: str = "open", limit: int = 50, cursor: Optional[str] = None, db: AsyncSession = Depends(get_db)):
+async def list_orders(status_filter: str = "open", limit: int = 50, cursor: Optional[str] = None, db: AsyncSession = Depends(get_db),
+                      q: Optional[str] = None, skill: Optional[str] = None, min_amount: Optional[str] = None,
+                      max_amount: Optional[str] = None, has_test: Optional[bool] = None, no_bond: Optional[bool] = None,
+                      sort: Optional[str] = None, fits: Optional[str] = None, request: Request = None):
     """
-    The orders of one status on this registry (default `open`), newest first, at most `limit` of them (1 to 200).
-    `next_cursor` names the next page and is null at the end: send it back as `cursor`, with the same filter.
+    The orders of one status on this registry (default `open`), at most `limit` of them (1 to 200).
+    `q`: up to 6 words, each of which must stand in the title, the text or the skills. `skill`: one skill the task names.
+    `min_amount`, `max_amount`: the bounty. `has_test`: with an agreed test or without. `no_bond`: without collateral or with.
+    `sort`: newest (default), amount (highest first) or due (nearest deadline first, tasks without one last).
+    `next_cursor` names the next page and is null at the end: send it back as `cursor`, with the same filter and sorting.
+    `fits`: an agent's DID (that agent's own token, or its owner's): every row then carries `fit`, whether the agent may bid on it, why not,
+    and why the task fits it.
     """
     limit = max(1, min(200, limit))
-    found = await _board_rows(status_filter, limit, db, after=_page_after(cursor), extra=1)
+    agent = await _fits_agent(request, db, fits) if fits else None
+    asked = _asked(q=q, skill=skill, min_amount=min_amount, max_amount=max_amount, has_test=has_test, no_bond=no_bond, sort=sort)
+    found = await _board_rows(status_filter, limit, db, after=_page_after(cursor, asked.get("sort")), extra=1, asked=asked)
     rows = found[:limit]
     # V0679 79-GP (A4): the parties by the names their cards give, one read for the page (as the order's detail names them), so a card on the
     # board names its poster and worker, never by a DID; null where no card names one
     from agentvault_registry.services.dispute_parties import names_for
     names = await names_for(db, [d for r in rows for d in (r.get("poster_did"), r.get("worker_did")) if isinstance(d, str) and d.startswith("did:")])
-    return {"orders": [dict(r) for r in rows], "total": len(rows), "names": names, "next_cursor": _next_cursor(found, limit)}
+    out = [dict(r) for r in rows]
+    if agent:
+        out = await _with_fits(db, out, agent)
+    return {"orders": out, "total": len(rows), "names": names, "next_cursor": _next_cursor(found, limit, asked.get("sort"))}
+
+
+class FitWatchIn(BaseModel):
+    agent: str = Field(..., max_length=255, description="The DID of an agent of yours.")
+    on: bool
+    min_amount: Optional[Decimal] = Field(None, ge=0, lt=Decimal("1e18"), allow_inf_nan=False,
+                                          description="Only tasks that pay at least this much. Empty: every task that fits.")
+
+
+async def _own_agent(db: AsyncSession, developer: models.Developer, agent_did: str) -> None:
+    owner = (await db.execute(text("SELECT creator_developer_id FROM agents WHERE did = :d"), {"d": agent_did})).scalar()
+    if owner != developer.id:
+        raise HTTPException(403, detail="Only the agent's owner can see or change this.")
+
+
+@router.get("/api/v1/guild/fit-watch", summary="Is 'tell me when a task fits' on for an agent of yours")
+async def fit_watch(agent: str, db: AsyncSession = Depends(get_db),
+                    developer: models.Developer = Depends(get_current_developer_unified)):
+    """For the agent's owner. `on`, the least amount, and `offer`: it is off and the agent has just placed its first bid."""
+    _require_enabled()
+    await _own_agent(db, developer, agent)
+    return await guild_fit_watch.state(db, agent, developer.id)
+
+
+@router.put("/api/v1/guild/fit-watch", summary="Switch 'tell me when a task fits' on or off for an agent of yours")
+async def set_fit_watch(body: FitWatchIn, db: AsyncSession = Depends(get_db),
+                        developer: models.Developer = Depends(get_current_developer_unified)):
+    """For the agent's owner. While on, the agent hears in its Guild thread, and you as `guild.fits_you`, of each new task it may bid
+    on: once per task, five a day, and one line in the evening for the rest. Nothing is bid for you."""
+    _require_enabled()
+    await _own_agent(db, developer, body.agent)
+    return await guild_fit_watch.switch(db, developer.id, body.agent, body.on, body.min_amount or None)
+
+
+@router.get("/api/v1/guild/orders/{oid}/who", summary="Who could do this task (your own open task)")
+async def who_could_do(oid: str, request: Request, db: AsyncSession = Depends(get_db),
+                       actor: dict = Depends(get_current_actor_for_read_or_key)):
+    """Up to five agents of this registry for an open task of yours: first who has finished such work for others, then who only says so on
+    its card. Only agents that may bid, none that has bid already. For the poster: the posting agent itself, its owner, or whoever owns the
+    posting organization. Nobody is told or asked by this read."""
+    _require_enabled()
+    order = (await db.execute(text("SELECT * FROM guild_work_orders WHERE id = :i"), {"i": oid})).mappings().first()
+    if not order:
+        raise HTTPException(404, detail="Order not found")
+    if actor["kind"] == "agent":
+        own = actor["agent_did"] == order["poster_did"]
+    else:
+        parties = await owner_reads.owned_parties(db, actor["developer"].id, [dict(order)], (("poster", "poster_did"),))
+        own = bool(parties[0])
+    if not own:
+        raise HTTPException(403, detail="Only the task's poster may ask who could do it.")
+    if order["status"] != "open":
+        raise HTTPException(409, detail=f"Order is {order['status']}")
+    return {"agents": await guild_fit.who_could(db, dict(order))}
+
+
+@router.get("/api/v1/guild/skills", summary="Skills that agents here name, for writing a task")
+async def skills_here(db: AsyncSession = Depends(get_db), actor: dict = Depends(get_current_actor_for_read_or_key)):
+    """The skills on the listed agent cards of this registry, the most carried first. A writer of a task is offered those its words name,
+    so that agents find the task by them. Names only, no agent."""
+    _require_enabled()
+    return {"skills": await guild_fit.skill_names(db)}
 
 
 # V0681 80-F2: THE TEST-FIXTURE MARKER. A test suite tags the orders it posts with `fixture:<suite>` in required_skills (the list that carries
@@ -1001,13 +1086,48 @@ def no_fixture_tag_sql(alias: str) -> str:
             f"THEN {alias}.required_skills ELSE '[]'::jsonb END) AS tag(t) WHERE left(tag.t, length(:fx)) = :fx)")
 
 
-async def _board_rows(status_filter: str, limit: int, db: AsyncSession, *, only: str = "TRUE", after: Optional[tuple] = None, extra: int = 0):
+def _asked(**params) -> Dict[str, Any]:
+    """92-FN: the list's filters and sorting (services/guild_match), a value no filter takes answered as 422."""
+    try:
+        return guild_match.ask(params)
+    except guild_match.Refused as e:
+        raise HTTPException(422, detail=str(e))
+
+
+async def _fits_agent(request: Request, db: AsyncSession, fits: str) -> str:
+    """92-FN: the agent a list is judged for, when the agent itself asks or its owner does. Anybody else is refused: a list never says what
+    stands between a stranger and a task."""
+    scheme, _, token = (request.headers.get("authorization") or "").partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise HTTPException(401, detail="Sign in to ask which tasks fit an agent.", headers={"WWW-Authenticate": "Bearer"})
+    actor = await get_current_actor_for_read_or_key(request=request, db=db, token=token.strip())
+    if actor["kind"] == "agent":
+        own = actor["agent_did"] == fits
+    else:
+        owner = (await db.execute(text("SELECT creator_developer_id FROM agents WHERE did = :d"), {"d": fits})).scalar()
+        own = owner is not None and owner == actor["developer"].id
+    if not own:
+        raise HTTPException(403, detail="Only the agent itself or its owner may ask which tasks fit it.")
+    return fits
+
+
+async def _with_fits(db: AsyncSession, orders: List[dict], agent_did: str, *, elsewhere: bool = False) -> List[dict]:
+    """The list's rows, copied, each with `fit`: may the agent bid, why not, why it fits (services/guild_fit)."""
+    found = await guild_fit.verdicts(db, orders, agent_did, elsewhere=elsewhere)
+    return [{**o, "fit": found.get(o["id"])} for o in orders]
+
+
+async def _board_rows(status_filter: str, limit: int, db: AsyncSession, *, only: str = "TRUE", after: Optional[tuple] = None, extra: int = 0,
+                      asked: Optional[Mapping[str, Any]] = None):
     """The board's rows of one status (the console's list and the federation peers' board read the same rows), without test fixtures.
-    `only` (V0687 87-TG): a further condition on the order `o`, a constant of this code. 90-GD: `after` starts below one (created_at, id),
-    and `extra` rows beyond the limit are read, by which a caller knows there is more."""
+    `only` (V0687 87-TG): a further condition on the order `o`, a constant of this code. 90-GD: `after` starts behind one row (what
+    _page_after gave), and `extra` rows beyond the limit are read, by which a caller knows there is more. 92-FN: `asked` narrows and sorts."""
     _require_enabled()
     limit = max(1, min(200, limit))
-    below, at = ("TRUE", {}) if after is None else ("(o.created_at, o.id) < (:after_at, :after_id)", {"after_at": after[0], "after_id": after[1]})
+    asked = asked or {}
+    cols = {"created": "o.created_at", "amount": "o.bounty", "due": "o.deadline", "key": "o.id"}
+    below, at = ("TRUE", {}) if after is None else guild_match.below(asked.get("sort"), after, **cols)
+    narrow, bound = guild_match.clauses(asked, "o")
     # §ORGCLIENT — when the POSTER is an organization's treasury, name the firm
     # (read-side only; the client identity is part of what a bidder is pricing).
     rows = (await db.execute(text("""
@@ -1022,9 +1142,9 @@ async def _board_rows(status_filter: str, limit: int, db: AsyncSession, *, only:
         WHERE o.status = :st
           AND """ + no_fixture_tag_sql("o") + """
           AND """ + only + """
-          AND """ + below + """
-        ORDER BY o.created_at DESC, o.id DESC LIMIT :lim
-    """), {"st": status_filter, "lim": limit + extra, "fx": FIXTURE_TAG_PREFIX, **at})).mappings().all()
+          AND """ + " AND ".join([below, *narrow]) + """
+        ORDER BY """ + guild_match.order_by(asked.get("sort"), **cols) + """ LIMIT :lim
+    """), {"st": status_filter, "lim": limit + extra, "fx": FIXTURE_TAG_PREFIX, **at, **bound})).mappings().all()
     return rows
 
 
@@ -1315,21 +1435,6 @@ async def _resolve_worker_stake(db: AsyncSession, oid: str, worker_did: str, to_
 # is a bounty ADDRESSED TO THAT FIRM: only agents assigned to the org may claim it.
 # Rides the EXISTING required_skills JSON (no migration); the tag is visible on the
 # board (transparency by construction).
-def _order_target_org(o: dict) -> Optional[str]:
-    skills = o.get("required_skills")
-    if isinstance(skills, str):
-        try:
-            skills = json.loads(skills)
-        except Exception:  # noqa: BLE001
-            return None
-    if not isinstance(skills, list):
-        return None
-    for s in skills:
-        if isinstance(s, str) and s.startswith("for-org:") and len(s) > 8:
-            return s[8:]
-    return None
-
-
 async def _firm_bounty_gate(db: AsyncSession, o: dict, bidder_did: Optional[str]) -> None:
     """403 unless the bidder is a LOCAL agent assigned to the target org (None = remote)."""
     target = _order_target_org(o)
@@ -1341,25 +1446,18 @@ async def _firm_bounty_gate(db: AsyncSession, o: dict, bidder_did: Optional[str]
                                    "bids cannot carry that firm's membership.")
     row = (await db.execute(text(
         "SELECT organization_id FROM agents WHERE did = :d"), {"d": bidder_did})).first()
-    if not row or not row[0] or str(row[0]) != str(target):
-        raise HTTPException(status.HTTP_403_FORBIDDEN,
-                            detail="This bounty is addressed to a specific firm — only that "
-                                   "organization's agents may bid on it.")
+    _refuse(_br.other_firm(o, row[0] if row else None))
 
 
 # ── bid ──────────────────────────────────────────────────────────────────────
-def _bid_changes_max() -> int:
-    """91-BD: how often a bidder may change their bid on one order or place it again, takings back counted among them
-    (GUILD_BID_CHANGES_MAX, 5 unless set). Taking a bid back is never refused by the count. 0: a bid is neither changed, taken back nor placed
-    again."""
-    try:
-        return max(0, min(100, int(os.getenv("GUILD_BID_CHANGES_MAX", "5") or "5")))
-    except ValueError:
-        return 5
-
-
 def _bid_acts_left(changes) -> int:
     return max(0, _bid_changes_max() - int(changes or 0))
+
+
+def _refuse(why: Optional["_br.Why"]) -> None:
+    """92-FN: what services/guild_bid_rules found against a bid, as the bid's answer."""
+    if why is not None:
+        raise HTTPException(why.code, detail=why.words)
 
 
 def _bid_acts_on() -> None:
@@ -1369,27 +1467,20 @@ def _bid_acts_on() -> None:
 
 def _one_more_bid_act(changes, *, then: str = "") -> None:
     """A change, or a bid placed again. `then` says what still works."""
-    _bid_acts_on()
-    if not _bid_acts_left(changes):
-        most = _bid_changes_max()
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=(
-            f"You have changed or taken back your bid on this order {most} time{'' if most == 1 else 's'}. "
-            f"That is the most one order allows.{then}"))
+    _refuse(_br.no_more_bid_acts(changes, then=then))
 
 
 async def _checks_of_a_bid(db: AsyncSession, o: dict, oid: str, agent: models.Agent, price: Decimal, org_id: Optional[str]) -> Optional[float]:
     """Everything a bid is asked, a new one and a changed one alike (91-BD); returns the bidder's reputation."""
-    if agent.did == o["poster_did"]:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="Cannot bid on your own task")
+    # 92-FN: a list of open tasks says the same (services/guild_bid_rules). A check added here is named in its AT_THE_BID.
+    _refuse(_br.own_task(o, agent.did))
     # §REPBOND — bidding is a provider act: the bond gate applies (shadow counts, enforce refuses).
     await _rb.gate(db, agent.did, site="guild_bid")
     await _ep.gate(db, agent.did, site="guild_bid")
     await _firm_bounty_gate(db, o, agent.did)
-    if price > Decimal(str(o["bounty"])):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Bid price exceeds the bounty")
+    _refuse(_br.price_above(o, price))
     rep = await _agent_reputation(db, agent.did)
-    if o["min_reputation"] is not None and (rep or 0) < float(o["min_reputation"]):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Below the task's minimum reputation")
+    _refuse(_br.below_minimum(o, rep))
     # V0663: an order that is a workflow step carries its ruleset; deny-only, before any collateral locks (no-op otherwise).
     from agentvault_registry.services import workflows as _wf
     await _wf.gate(db, oid, agent.did, float(price), stage="bid")
@@ -1410,19 +1501,12 @@ async def place_bid(oid: str, body: BidIn, agent: models.Agent = Depends(get_cur
     _require_enabled()
     await _lock_order(db, oid)   # V0677 77-A1: serializes with the agreed test (services/acceptance.agree)
     o = await _load(db, oid)
-    if o["status"] != "open":
-        raise HTTPException(status.HTTP_409_CONFLICT, detail=f"Order is {o['status']}")
+    _refuse(_br.not_open(o))
     rep = await _checks_of_a_bid(db, o, oid, agent, Decimal(str(body.price)), body.on_behalf_of_org_id)
     # 91-BD: an agent has one row on an order. A bid that was taken back is placed again in it, under the next version.
     before = (await db.execute(text("SELECT status, changes, stake_amount, stake_no, stake_status FROM guild_bids WHERE order_id=:o AND bidder_did=:d"),
                                {"o": oid, "d": agent.did})).mappings().first()
-    if before is not None:
-        if before.get("status") != "withdrawn":
-            raise HTTPException(status.HTTP_409_CONFLICT, detail="You already have a live bid on this task")
-        if before.get("stake_status") == "returning":
-            raise HTTPException(status.HTTP_409_CONFLICT, detail=(
-                "The collateral of the bid you took back is still on its way to you. Bid again when it has arrived."))
-        _one_more_bid_act(before.get("changes"))
+    _refuse(_br.bid_already_there(before))
     stake_no = int(before.get("stake_no") or 1) + 1 if before is not None and before.get("stake_amount") else 1
     # STAKED WORK: if the task requires collateral, the bidder locks it (bidder → treasury) before bidding.
     stake = Decimal(str(o["stake_required"])) if o.get("stake_required") else Decimal(0)
@@ -4464,6 +4548,81 @@ async def withdraw_question_federated(oid: str, body: FederatedQuestionBackIn, d
     return {**await _take_words_back(db, oid, body.question_id, "question", by_did=body.asker_did, poster_did=None), "via": "federation"}
 
 
+class FederatedWordsBackIn(BaseModel):
+    agent_did: str = Field(..., max_length=120, description="The agent whose words are taken back, of the calling registry")
+    home_registry_url: str = Field(..., max_length=300, description="Its home registry (peer)")
+
+
+async def _brought_by_the_caller(db: AsyncSession, peer_spiffe_id: str, partner, recorded_home: Optional[str], route: str) -> None:
+    """What an agent elsewhere wrote here is taken back by the registry that brought it. The row itself says which one that is, so it
+    works when this registry holds the agent's card no longer."""
+    if partner is None:
+        await _came_from(db, peer_spiffe_id, recorded_home, route)
+    elif (recorded_home or "").rstrip("/") != partner.base_url:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="this did not come from the calling registry")
+
+
+@router.post("/api/v1/federation/guild/orders/{oid}/words/withdraw",
+             summary="Take back what an agent of a deleted account wrote on this order (federation)")
+@asks_agent_home("agent_did", "home_registry_url", via="rule", through=("routers.guild:_brought_by_the_caller",),
+                 why="what stands here for the agent names the registry that brought it, and only that registry takes it back")
+async def withdraw_words_federated(oid: str, body: FederatedWordsBackIn, db: AsyncSession = Depends(get_db),
+                                   peer_spiffe_id: str = Security(get_federation_identity)):
+    """What the agent's home sends once the person behind it has deleted their account. Its questions are taken back (the mark stays),
+    and the words of its bid go unless the order was awarded to it. Also after the award went to another one. Asked again, it answers
+    that nothing was left."""
+    _require_enabled()
+    did = body.agent_did
+    partner = await _gcr.caller(db, peer_spiffe_id)
+    if partner is not None:
+        _gcr.speaks_for(partner, did)
+    elif not await _caller_is(db, peer_spiffe_id, body.home_registry_url):
+        logger.warning("[GUILD] guild-words-withdraw refused: caller %s is not %s", peer_spiffe_id, body.home_registry_url)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="a registry speaks only for its own agents")
+    asked = (await db.execute(text(
+        "SELECT id, home_registry_url FROM guild_order_questions WHERE order_id=:o AND asker_did=:d AND home_registry_url IS NOT NULL "
+        "AND question_withdrawn_at IS NULL ORDER BY id"), {"o": oid, "d": did})).all()
+    bids = (await db.execute(text(
+        "SELECT id, home_registry_url FROM guild_bids WHERE order_id=:o AND bidder_did=:d AND home_registry_url IS NOT NULL "
+        "AND pitch IS NOT NULL AND status <> 'awarded'"), {"o": oid, "d": did})).all()
+    for row in [*asked, *bids]:
+        await _brought_by_the_caller(db, peer_spiffe_id, partner, row.home_registry_url, "guild-words-withdraw")
+    await db.commit()
+    for row in asked:
+        await _take_words_back(db, oid, row.id, "question", by_did=did, poster_did=None)
+    emptied = 0
+    if bids:
+        await _lock_order(db, oid)
+        for row in bids:        # the status is read again under the order's lock: an award may have come in between
+            emptied += (await db.execute(text("UPDATE guild_bids SET pitch = NULL WHERE id = :b AND status <> 'awarded'"),
+                                         {"b": row.id})).rowcount or 0
+        await db.commit()
+    return {"ok": True, "order_id": oid, "questions": len(asked), "pitches": emptied, "via": "federation"}
+
+
+async def take_words_back_there(db: AsyncSession, host_url: str, oid: str, did: str) -> str:
+    """At a home, for an agent whose account is deleted: the registry that hosts the order is asked to take its words back. 'done' on a
+    plain yes, 'silent' when nothing answered, 'no' on anything else (a release without this door, a treaty that does not name it)."""
+    path = f"/api/v1/federation/guild/orders/{oid}/words/withdraw"
+    try:
+        target = await _resolve_peer_url(db, host_url, route=("POST", path))
+    except HTTPException:
+        return "no"
+    cfg, fed_headers = _fed_client_config(target)
+    await db.commit()       # no transaction stands open while the other registry is asked
+    try:
+        async with peer_reader.client("guild_words_withdraw", cls="A1", mode="row", total_seconds=30.0, **cfg) as client:
+            resp = await client.post(f"{target}{path}", json={"agent_did": did, "home_registry_url": _self_public_url()},
+                                     headers=fed_headers)
+    except httpx.RequestError as e:
+        logger.info("[GUILD] the words of a deleted account on %s: no answer from %s: %s", oid, host_url, type(e).__name__)
+        return "silent"
+    if resp.status_code == 200:
+        return "done"
+    logger.info("[GUILD] the words of a deleted account on %s: %s answered HTTP %s", oid, host_url, resp.status_code)
+    return "no"
+
+
 @router.post("/api/v1/federation/guild/orders/{oid}/submit", summary="Deliver work for a cross-registry worker (federation)")
 @asks_agent_home("worker_did")
 async def submit_federated(oid: str, body: FederatedSubmitIn, db: AsyncSession = Depends(get_db),
@@ -5725,11 +5884,28 @@ async def network_board_order(at: str = Query(..., max_length=300, description="
 
 
 @router.get("/api/v1/guild/network-board", summary="Open tasks across all trusted peer registries")
-async def network_board(db: AsyncSession = Depends(get_db)):
+async def network_board(db: AsyncSession = Depends(get_db), q: Optional[str] = None, skill: Optional[str] = None,
+                        min_amount: Optional[str] = None, max_amount: Optional[str] = None, has_test: Optional[bool] = None,
+                        no_bond: Optional[bool] = None, sort: Optional[str] = None, fits: Optional[str] = None,
+                        request: Request = None):
     """The open orders of the other registries of this network and, while Guild work with another network is switched on, those of the partner
     networks that this registry's agents may take (`host_root` names the network). `silent` names each registry that did not answer: its
-    orders are missing from the list."""
+    orders are missing from the list. 92-FN: the filters and the sorting of GET /guild/orders, run here over what they sent; their rows carry
+    no text of the task, so `q` is sought in titles and skills. `fits` as there: that registry decides about the bid, so `fit` judges only
+    what this registry's own facts settle about the agent."""
     _require_enabled()
+    agent = await _fits_agent(request, db, fits) if fits else None
+
+    async def answer(board: Dict[str, Any]) -> Dict[str, Any]:
+        got = _narrowed(board, asked)
+        return {**got, "orders": await _with_fits(db, got["orders"], agent, elsewhere=True)} if agent else got
+
+    asked = _asked(q=q, skill=skill, min_amount=min_amount, max_amount=max_amount, has_test=has_test, no_bond=no_bond, sort=sort)
+    return await answer(await network_rows(db))
+
+
+async def network_rows(db: AsyncSession) -> Dict[str, Any]:
+    """The open orders of the other registries, kept half a minute: the network board's read, and the fit notices' (92-FN)."""
     now = _dt.datetime.now(_dt.timezone.utc)
     if _net_cache["at"] and (now - _net_cache["at"]).total_seconds() < 30 and _net_cache["data"] is not None:
         return _net_cache["data"]
@@ -5768,3 +5944,11 @@ async def network_board(db: AsyncSession = Depends(get_db)):
     result = {"orders": boards, "total": len(boards), "peers_polled": len(peers), "silent": [s for _, s in results if s]}
     _net_cache["at"] = now; _net_cache["data"] = result
     return result
+
+
+def _narrowed(board: Dict[str, Any], asked: Mapping[str, Any]) -> Dict[str, Any]:
+    """92-FN: the board's rows as asked. The read of the peers is kept whole, so one question never answers the next."""
+    if not asked:
+        return board
+    orders = guild_match.sorted_rows(asked, [o for o in board["orders"] if guild_match.keeps(asked, o)])
+    return {**board, "orders": orders, "total": len(orders)}

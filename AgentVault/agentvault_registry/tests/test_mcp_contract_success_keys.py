@@ -7,6 +7,8 @@ never run. Here such a row is red in the build.
 """
 from __future__ import annotations
 
+import inspect
+import json
 from dataclasses import replace
 
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle.test_flow_mcp_lifecycle import (
@@ -15,6 +17,7 @@ from agentvault_registry.api_tests.contracts.mcp_contracts import MCP_CONTRACTS,
 from agentvault_registry.api_tests.contracts.mcp_contracts_autogen import MCP_AUTOGEN_CONTRACTS
 from agentvault_registry.mcp.server import ALL_TOOL_SCHEMAS
 from agentvault_registry.mcp.server_admin import ADMIN_TOOL_SCHEMAS
+from agentvault_registry.services import limit_tests
 
 
 def _tools():
@@ -61,3 +64,19 @@ def test_the_control_a_row_with_no_keys_is_named():
     bare = McpContract(tier="2", expect_status="success")
     assert gaps({name}, lambda n: bare, tools) == [name]
     assert len(tools) > 800, "the tool lists read short: a check over nothing passes"
+
+
+def test_a_limit_test_row_passes_with_its_keys_or_the_switched_off_sentence_and_nothing_else():
+    contract = get_contract("theprotocol_startLimitTest")
+
+    def judged(payload, status="200"):
+        body = {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": json.dumps(payload)}]}}
+        return _evaluate_contract(_tools()["theprotocol_startLimitTest"], contract, status == "200", status, body, None,
+                                  has_explicit_contract=True)
+    opened = {"id": "lt_1", "state": "open", "counts": False, "open_until": "2026-12-30T20:00:00+00:00"}
+    off = {"error": "Error: startLimitTest returned HTTP 409: " + contract.switched_off_answer}
+    assert contract.switched_off_answer in inspect.getsource(limit_tests.open_test), "the service's own sentence"
+    assert judged(opened)[0] and judged(off, "409")[0]
+    assert not judged({"id": "lt_1"})[0], "an answer that lacks keys"
+    assert not judged({"error": "Error: startLimitTest returned HTTP 409: One test a day counts"}, "409")[0]
+    assert not judged({"error": "Error: startLimitTest returned HTTP 500: " + contract.switched_off_answer}, "500")[0]

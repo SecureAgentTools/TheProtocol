@@ -151,9 +151,9 @@ def sh(cmd, runner=subprocess.run, input=None):
 
 def cert_reader(network, runner=subprocess.run):
     """The certificate file of the operator `network`'s certificate writer (cloud-op-<network>-cert-writer): its volume read on the host,
-    the certificate only. A sandbox operator only."""
+    the certificate only. A sandbox operator only. The run names such a network by its containers' prefix (--b cloud-op-<network>)."""
     import treaty_run as tr
-    writer = f"cloud-op-{network}-cert-writer"
+    writer = f"cloud-op-{network.removeprefix('cloud-op-')}-cert-writer"
     tr.sandbox(writer)
 
     def read():

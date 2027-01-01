@@ -234,6 +234,26 @@ async def get_agent_profile(agent_did: str) -> Dict[str, Any]:
         return {"error": format_tool_exception(e)}
 
 
+async def get_agent_eval_results(agent_did: str, limit: int = 20) -> Dict[str, Any]:
+    """The latest evaluation results of an agent: run, suite, score, passed, latency, error and time, newest first.
+    Read only, the route is public. V0692 92-CN point 3.
+    """
+    if not agent_did:
+        return {"error": "agent_did is required"}
+    try:
+        async with mcp_http_client(timeout=HTTPX_TIMEOUT) as client:
+            r = await client.get(f"{REGISTRY_SELF_URL}/api/v1/evals/agents/{seg(agent_did)}/results",
+                                 params={"limit": min(max(int(limit), 1), 100)})
+        if r.status_code != 200:
+            return {"error": http_refusal("evals/agents/results", r)}
+        return r.json()
+    except httpx.TimeoutException:
+        return {"error": "getAgentEvalResults timed out"}
+    except Exception as e:
+        logger.error(f"getAgentEvalResults error for DID {agent_did}: {e}", exc_info=True)
+        return {"error": format_tool_exception(e)}
+
+
 async def _recent_verified_attestations(client: httpx.AsyncClient, agent_did: str, limit: int = 5) -> Optional[List[Dict[str, Any]]]:
     """The agent's latest attestations that still hold, newest first, from the public listing.
 
@@ -1415,6 +1435,21 @@ DISCOVERY_TOOL_SCHEMAS: List[Dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "agent_did": {"type": "string", "description": "Agent DID (e.g. did:theprotocol:abc123...)"}
+            },
+            "required": ["agent_did"]
+        }
+    },
+    {
+        "name": "theprotocol_getAgentEvalResults",
+        "description": (
+            "The latest evaluation results of an agent by DID: the run, the test suite, the score, passed or not, the latency, "
+            "an error if there was one and the time, newest first. Read only, no sign-in."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_did": {"type": "string", "description": "Agent DID (e.g. did:theprotocol:abc123...)"},
+                "limit": {"type": "integer", "default": 20, "minimum": 1, "maximum": 100}
             },
             "required": ["agent_did"]
         }

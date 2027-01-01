@@ -1,5 +1,6 @@
 // V0677 77-W2a (sessionlogs2026/DESIGN_2026-11-25_WORK_DESK.md, design 6, part W2, its list half): the work desk's pure rules. The registry answers every read
 // (part W1); these say which question a tab and the address ask, whose name a row shows, and how the old addresses land on their row.
+import { askFromQuery } from '@/services/guild/taskAsk'
 import type { LocationQueryRaw, RouteLocationRaw } from 'vue-router'
 import type { WorkItem, WorkItemsQuery, WorkParty } from '@/services/api/workItems'
 
@@ -57,6 +58,8 @@ export function filtersFromQuery(tab: DeskTab, q: Q): WorkItemsQuery {
   const reg = one(q.registry)
   if (reg === 'here' || reg === 'elsewhere') out.registry = reg
   for (const k of ['has_test', 'in_dispute'] as const) { const v = yes(q[k]); if (v !== undefined) out[k] = v }
+  // 92-FN: what the search bar asks, of the open tasks only (the read names it as not applied elsewhere)
+  if (base.scope === 'board') { const { has_test: _t, no_bond, fits: _f, ...rest } = askFromQuery(q); Object.assign(out, rest, no_bond ? { no_bond: true } : {}) }
   return out
 }
 

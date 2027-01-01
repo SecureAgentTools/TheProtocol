@@ -453,6 +453,95 @@ async def test_a_home_that_cannot_be_reached_is_told_again_and_a_refusal_ends_it
     assert len(w.sent) == n
 
 
+async def test_a_partner_that_does_not_answer_holds_up_no_notice_to_another(world, monkeypatch):
+    """V0692: 25 notices wait for a partner whose address does not answer and one for another. One pass reaches the other, asks
+    the silent one once, keeps the time of the try and counts none; the next try is spaced by the age of what waits."""
+    from agentvault_registry.routers import guild as G
+    from agentvault_registry.services import step_outbox
+    w = world
+    away, there, asked = "https://rosa.example", HOME, []
+
+    async def posted(home, payload):
+        asked.append(home)
+        if home == away or not there_answers:
+            raise OSError("no answer")
+        return 200
+    there_answers = False                                   # the first sends of both find nobody
+    monkeypatch.setattr(G, "_post_guild_notice", posted)
+    for i in range(25):
+        await _order(w, f"gwo_s{i:02}", worker=FAR, bidders=(FAR,), worker_home=away, homes={FAR: away})
+        await _event(w, f"gwo_s{i:02}", "cancelled", POSTER)
+    await _far_order(w, "gwo_t1")
+    await _event(w, "gwo_t1", "cancelled", POSTER)
+    assert [(r["tries"], r["answer"], r["done"]) for r in await _outbox(w)] == [(0, None, False)] * 26
+
+    async def age(created, tried):
+        async with w.mk() as db:
+            await db.execute(text("UPDATE guild_step_outbox SET created_at = now() - CAST(:c AS interval), "
+                                  "tried_at = CASE WHEN tried_at IS NULL THEN NULL ELSE now() - CAST(:t AS interval) END"),
+                             {"c": created, "t": tried})
+            await db.commit()
+
+    async def one_pass():
+        asked.clear()
+        async with w.mk() as db:
+            await step_outbox.resend_due(db)
+        return list(asked)
+
+    there_answers = True
+    await age(dt.timedelta(minutes=10), dt.timedelta(minutes=6))
+    got = await one_pass()
+    rows = {r["order_id"]: r for r in await _outbox(w)}
+    assert rows["gwo_t1"]["done"], "the other partner's notice was not reached"
+    assert got.count(away) == 1, got                          # asked once, not once for each of its notices
+    assert [(r["tries"], r["done"]) for o, r in rows.items() if o != "gwo_t1"] == [(0, False)] * 25
+
+    # the time of the try is kept: what was just tried is not due, what was not yet tried is asked about once a pass
+    for _ in range(12):
+        await one_pass()
+    async with w.mk() as db:
+        assert (await db.execute(text("SELECT count(*) FROM guild_step_outbox WHERE done_at IS NULL AND tried_at IS NULL"))).scalar() == 0
+    assert await one_pass() == []
+
+    # half of the age, an hour at most: of two hours' age, ten minutes since the last try are too few and 61 are enough
+    await age(dt.timedelta(hours=2), dt.timedelta(minutes=10))
+    assert await one_pass() == []
+    await age(dt.timedelta(hours=3), dt.timedelta(minutes=61))
+    assert await one_pass() == [away]
+
+
+async def test_four_silent_homes_with_many_untried_notices_leave_room_for_another(world, monkeypatch):
+    """V0692: a pass takes one notice of each home before a second of any, so four silent homes of ten untried notices do not
+    fill its places."""
+    from agentvault_registry.routers import guild as G
+    from agentvault_registry.services import step_outbox
+    w = world
+    silent, asked, answering = [f"https://{n}.example" for n in ("rosa", "nila", "doha", "lima")], [], False
+
+    async def posted(home, payload):
+        asked.append(home)
+        if home in silent or not answering:
+            raise OSError("no answer")
+        return 200
+    monkeypatch.setattr(G, "_post_guild_notice", posted)
+    for i, home in enumerate(silent):
+        for j in range(10):
+            await _order(w, f"gwo_q{i}{j}", worker=FAR, bidders=(FAR,), worker_home=home, homes={FAR: home})
+            await _event(w, f"gwo_q{i}{j}", "cancelled", POSTER)
+    await _far_order(w, "gwo_t1")
+    await _event(w, "gwo_t1", "cancelled", POSTER)
+    async with w.mk() as db:            # the silent homes' notices were never tried; the other's was, and is due again
+        await db.execute(text("UPDATE guild_step_outbox SET created_at = now() - interval '10 minutes', "
+                              "tried_at = CASE WHEN order_id = 'gwo_t1' THEN now() - interval '6 minutes' END"))
+        await db.commit()
+    asked.clear()
+    answering = True
+    async with w.mk() as db:
+        await step_outbox.resend_due(db)
+    assert {r["order_id"]: r["done"] for r in await _outbox(w)}["gwo_t1"], "the other home's notice was not reached"
+    assert sorted(a for a in asked if a in silent) == sorted(silent), asked             # each silent home asked once
+
+
 # ── the reaper, the organization, the spend request, the copy, the inbox ─────
 
 async def test_an_order_the_reaper_lets_run_out_is_heard(world, monkeypatch):

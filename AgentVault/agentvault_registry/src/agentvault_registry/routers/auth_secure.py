@@ -1456,7 +1456,8 @@ async def create_api_key(
     `mcp:tools`, `mcp:admin`, `pocket:device`, `keys:manage` (any other is refused, 422, and so is an empty list), and the key expires after
     `API_KEY_DEFAULT_TTL_DAYS` days (365 by default) unless expires_in_days says otherwise (0: never). The answer
     includes `expires_at`. An API key that creates a key needs the `keys:manage` scope and cannot give the new key a
-    scope it does not hold itself.
+    scope it does not hold itself. The new key ends no later than the key that made it, whatever `expires_in_days` says,
+    and its `made_by_key_id` names that key.
 
     \f
     Generates a new API key for programmatic access.
@@ -1533,6 +1534,7 @@ async def create_api_key(
     # §MCPTEST30 (V0526): the id is read now; after a failed save the rollback has expired the developer row, and reading
     # current_developer.id there raised MissingGreenlet (a 500 in place of the refusal)
     _dev_id = current_developer.id
+    _made_by, _expires_at = security.end_of_a_new_key(_expires_at)
     db_key = await developer_crud.create_api_key(
         db=db,
         developer_id=_dev_id,
@@ -1542,6 +1544,7 @@ async def create_api_key(
         key_sha256=security.api_key_lookup_hash(api_key),
         scopes=(scopes or ["*"]),
         expires_at=_expires_at,
+        made_by_key_id=_made_by,
     )
 
     if not db_key:
@@ -1578,6 +1581,7 @@ async def create_api_key(
             last_used_at=db_key.last_used_at,
             scopes=db_key.scopes,
             expires_at=db_key.expires_at,
+            made_by_key_id=db_key.made_by_key_id,
         )
     )
 
@@ -1609,6 +1613,7 @@ async def list_api_keys(
             # so scopes/expiry could never render anywhere downstream.
             "scopes": getattr(k, "scopes", None),
             "expires_at": getattr(k, "expires_at", None),
+            "made_by_key_id": k.made_by_key_id,
         }
         for k in keys
     ]
@@ -1617,10 +1622,12 @@ async def list_api_keys(
 @router.delete("/api-keys/{key_id}", summary="Revoke API Key")
 async def revoke_api_key(
     key_id: int,
+    also_made: bool = Query(False, description="Also revoke every key this one made, and the keys those made."),
     current_developer: models.Developer = Depends(security.get_current_developer),
     db: AsyncSession = Depends(get_db)
 ):
-    """Revokes an API key immediately."""
+    """Revokes an API key immediately. With `also_made`, the keys it made (and the keys those made) are revoked too;
+    `also_revoked` says how many."""
     from sqlalchemy import select
     result = await db.execute(
         select(models.DeveloperApiKey).where(
@@ -1635,6 +1642,10 @@ async def revoke_api_key(
     # §POCKETPAIR (2026-10-15): a phone paired with this key stops receiving pushes with it.
     from agentvault_registry.services.device_key_link import disable_devices_for_key
     _devices = await disable_devices_for_key(db, current_developer.id, key_id)
+    _made = await developer_crud.revoke_keys_made_by(db, current_developer.id, key_id) if also_made else []
+    for _other in _made:
+        _devices += await disable_devices_for_key(db, current_developer.id, _other)
     await db.commit()
-    logger.info(f"API key {key_id} revoked by developer {current_developer.id} (paired devices disabled: {_devices})")
-    return {"message": "API key revoked successfully", "devices_disabled": _devices}
+    logger.info(f"API key {key_id} revoked by developer {current_developer.id} (paired devices disabled: {_devices}, "
+                f"keys it made revoked with it: {_made})")
+    return {"message": "API key revoked successfully", "devices_disabled": _devices, "also_revoked": len(_made)}

@@ -1,86 +1,53 @@
-"""§MONEY — the staking idempotency guard must test PRESENCE, not truthiness.
+"""The staking routes' keys (§MONEY, rewritten by 92-UK2).
 
-`StakingService.check_idempotency()` returns `None` when no prior request exists and
-`key_record.response_data` when one does. The three call sites guarded that with a bare
-`if existing_response:`, so a stored FALSY payload (`{}`) read as "never seen" and **the
-stake re-executed** — a money leg replayed because a dict was empty.
+Until 92-UK2 the three routes read and wrote `idempotency_keys` themselves: a key was kept only after the route had ended, so
+a second press while the first ran locked twice. They now keep their keys in the one layer of every other units route
+(`run_once`), and the TEG keeps the number of each lock and release, so what these rows hold the source to is:
 
-MEASURED 2026-09-04 on frame-a: `idempotency_keys` held 4 rows, 0 SQL-null, 0 empty, 0
-JSON-null ⇒ the defect was LATENT, not live. It is fixed as a hazard, not an incident.
+- every one of the three runs under `run_once`, with the caller's key;
+- a lock and a release are never marked as sent: the TEG answers the same number from its own row, so a repeat after a lost
+  answer must run and write what is missing here;
+- the retired claim sends without a number, so it is marked before it sends.
 
-WHY `None` IS UNAMBIGUOUS HERE (and why the second test below exists): `response_data` is
-`nullable=False`, so a row can never carry SQL NULL. That is the ONLY reason
-`check_idempotency() is None` cleanly means "no record" rather than collapsing
-"no record" with "record whose payload is null" — the two-state trap. If that column
-ever becomes nullable, the guard silently starts lying again and this ratchet goes red.
-
-⚠ Under the fix a stored `{}` now reaches `StakeTransactionRead(**{})` and raises → 500.
-That is the CORRECT failure direction: a 500 is loud and moves no money, where the old
-behaviour was silent and moved money twice.
+The behaviour itself is pressed in test_staking_numbers_92uk2_db.py.
 """
 from __future__ import annotations
 
 import ast
 import pathlib
 
-import pytest
-
 _SRC = (
     pathlib.Path(__file__).resolve().parents[1]
     / "src" / "agentvault_registry" / "routers" / "staking_enhanced.py"
 )
+_ROUTES = ("stake_tokens", "unstake_tokens", "claim_staking_rewards")
 
 
-def _guards_on(name: str, tree: ast.AST) -> list[ast.If]:
-    """Every `if <name> ...:` statement, found by PARSING — never by grep.
-
-    A text search here would also match the docstrings and comments that quote the very
-    line this ratchet asserts is gone (that mistake cost this session four false reds).
-    """
-    out = []
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.If):
-            continue
-        t = node.test
-        if isinstance(t, ast.Name) and t.id == name:
-            out.append(node)                      # bare truthiness  →  the defect
-        elif isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == name:
-            out.append(node)                      # a comparison     →  candidate fix
-    return out
-
-
-def test_every_existing_response_guard_tests_presence_not_truthiness():
+def _routes() -> dict:
     tree = ast.parse(_SRC.read_text())
-    guards = _guards_on("existing_response", tree)
-
-    # The population must be non-empty, or this ratchet passes by measuring nothing.
-    assert len(guards) == 3, f"expected 3 guarded call sites, found {len(guards)}"
-
-    for g in guards:
-        assert isinstance(g.test, ast.Compare), (
-            f"line {g.lineno}: bare `if existing_response:` — a stored falsy payload reads "
-            f"as 'never seen' and the stake re-executes"
-        )
-        assert len(g.test.ops) == 1 and isinstance(g.test.ops[0], ast.IsNot), (
-            f"line {g.lineno}: guard must be `is not`, got {type(g.test.ops[0]).__name__}"
-        )
-        cmp_to = g.test.comparators[0]
-        assert isinstance(cmp_to, ast.Constant) and cmp_to.value is None, (
-            f"line {g.lineno}: guard must compare against None"
-        )
+    found = {n.name: n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name in _ROUTES}
+    assert sorted(found) == sorted(_ROUTES), f"routes not found: {sorted(set(_ROUTES) - set(found))}"
+    return found
 
 
-def test_response_data_is_not_nullable_so_none_means_absent():
-    """The schema invariant the guard's meaning rests on.
+def _calls(node: ast.AST, name: str) -> list:
+    return [c for c in ast.walk(node) if isinstance(c, ast.Call)
+            and (getattr(c.func, "id", None) == name or getattr(c.func, "attr", None) == name)]
 
-    If `response_data` becomes nullable, `check_idempotency()` returns `None` for BOTH
-    "no record" and "record with a null payload", and `is not None` silently stops
-    distinguishing them — the same two-state collapse one layer down.
-    """
-    from agentvault_registry.models import IdempotencyKey
 
-    col = IdempotencyKey.__table__.c.response_data
-    assert col.nullable is False, (
-        "response_data became nullable — check_idempotency() can no longer distinguish "
-        "'no record' from 'record with null payload'; the presence guard needs a third state"
-    )
+def test_every_staking_route_keeps_its_key_in_the_one_layer():
+    for name, route in _routes().items():
+        [call] = _calls(route, "run_once")
+        key = call.args[1]
+        assert isinstance(key, ast.Name) and key.id == "idempotency_key", f"{name}: run_once does not get the caller's key"
+    source = _SRC.read_text()
+    for gone in ("check_idempotency", "save_idempotency"):
+        assert gone not in source, f"{gone}: a route reads or writes a key of its own again"
+
+
+def test_only_the_send_without_a_number_is_marked_as_sent():
+    routes = _routes()
+    for name in ("stake_tokens", "unstake_tokens"):
+        assert not _calls(routes[name], "mark_dispatched"), f"{name}: a marked attempt never writes what is missing"
+        assert _calls(routes[name], "move_number"), f"{name}: no number goes to the TEG"
+    assert _calls(routes["claim_staking_rewards"], "mark_dispatched")

@@ -16,6 +16,8 @@ specifications are open** (so anyone can implement the protocol).
 | Operator tools, sidecars, web server configuration, scripts, templates | `tools/`, `sidecars/`, `nginx/`, `scripts/`, `templates/` | **AGPL-3.0-or-later** |
 | Umbrella / platform | `AgentVault/` | **AGPL-3.0-or-later** |
 | The independent auditor | `Agents/TheAuditor/` | **Apache-2.0** |
+| The session keeper (opens and closes an owner's agent sessions), with the chat client it uses | `scripts/keeper/` | **Apache-2.0** |
+| The memory's command line, start hook and runner | `scripts/memory/` | **Apache-2.0** |
 | Client SDK (Python/JS) | `theprotocol-sdk/` | **Apache-2.0** |
 | Agent library | `AgentVault/agentvault_library/` | **Apache-2.0** |
 | Server SDK (agent build kit) | `AgentVault/agentvault_server_sdk/` | **Apache-2.0** |

@@ -45,7 +45,7 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     (_TEG, "_flush"): _TRANSFER,                                   # the bulk lane under the transfer route
     ("services/teg_stream_proxy.py", "_process_batch"): _TRANSFER,  # the stream lane under the transfer route
     ("routers/teg_transactions.py", "_run_batch_transfers"): _TRANSFER,
-    (_TEG, "transfer_teg_to_system"): Asks(f"{_TEG}:transfer_teg_to_system"),
+    (_TEG, "_transfer_to_system"): Asks(f"{_TEG}:_transfer_to_system"),
     ("routers/contract_templates.py", "purchase_template"): Asks("routers/contract_templates.py:purchase_template"),
     ("routers/contracts.py", "_do_accept"): Asks("routers/contracts_v2.py:mint_contract",   # the amount, when the offer is made
                                                  "routers/contracts.py:_do_accept"),       # the receiver, at the accept
@@ -61,7 +61,7 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     (_EXCHANGE, "_settle_listing_fee"): Asks(f"{_EXCHANGE}:create_listing"),
     ("routers/flare_shop.py", "_charge_buyer"): Asks("routers/flare_shop.py:purchase_flare"),
     (_TEG, "_two_phase_send"): _CROSS,                            # the send itself: the cross-registry route asks, then calls it
-    ("routers/exchange.py", "passport_place_order"): _ROUTES,      # the funding send is what leaves; a refusal cancels the order
+    ("routers/exchange.py", "_passport_order"): _ROUTES,      # the funding send is what leaves; a refusal cancels the order
     ("mcp/tools_agent.py", "smart_send_tool"): _ROUTES,
     ("mcp/tools_agent.py", "transfer_tokens"): _ROUTES,
     ("background_tasks/canary_runner.py", "_fire_transfer"): _ROUTES,
@@ -79,7 +79,7 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     (_TEG, "_fx_teg_move"): _AFTER,
     (_TEG, "_fx_route_1to1_2pc"): _AFTER,
     ("services/smart_transfer.py", "derive_route"): _NAMES,
-    (_TEG, "stake_tokens_proxy"): _COLLATERAL,
+    (_TEG, "_stake_at_teg"): _COLLATERAL,
     ("teg_client.py", "lock_tokens"): _COLLATERAL,
     ("routers/guild.py", "place_bid"): _COLLATERAL,
     ("routers/guild.py", "guild_cross_registry_proxy"): _COLLATERAL,
@@ -100,9 +100,8 @@ DOORS: Dict[Place, Union[Asks, str]] = {
     ("routers/teg_integration_mtls.py", "transfer_teg_tokens"): _UNMOUNTED,
     ("routers/teg_integration_mtls.py", "transfer_teg_to_system"): _UNMOUNTED,
     ("routers/teg_integration_oauth.py", "transfer_teg_tokens"): _UNMOUNTED,
-    (_TEG, "return_to_treasury"): "an administrator returns units to the treasury",
+    (_TEG, "_return_to_treasury"): "an administrator returns units to the treasury",
     ("routers/account_deletion.py", "_teg_drain_to_treasury"): "the account's deletion empties it",
-    ("crud/crud_disputes.py", "_process_local_compensation"): _RULING,
     ("services/slash_order.py", "move_to_treasury"): _RULING,
     ("background_tasks/forfeiture_retry.py", "_drain"): _RULING,
     ("background_tasks/canary_rebalancer.py", "_sweep_to_treasury"): _REGISTRY_OWN,

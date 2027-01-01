@@ -1,0 +1,24 @@
+{
+ "owner": "developer:1001",
+ "agents": {
+  "atlas": {"state": "work/atlas-state"},
+  "nova": {"state": "work/nova-state"}
+ },
+ "commands": {
+  "harness": {
+   "start": "python3 -I /home/you/keeper/keeper.py claude start",
+   "list": "python3 -I /home/you/keeper/keeper.py claude list",
+   "stop": "python3 -I /home/you/keeper/keeper.py claude stop",
+   "tell": "python3 -I /home/you/keeper/keeper.py claude tell"
+  }
+ },
+ "roles": {
+  "atlas": {"start": "harness", "folder": "work/atlas", "role_file": "work/atlas/ROLE.md", "opens_on": ["named", "order"]},
+  "nova": {"start": "harness", "folder": "work/nova", "role_file": "work/nova/ROLE.md", "opens_on": ["named"], "idle_minutes": 30,
+           "only_between": "08:00-20:00"}
+ },
+ "may_open": ["owner", "own agents"],
+ "may_close": ["owner"],
+ "limits": {"open_at_once": 2, "starts_an_hour_each": 6, "openings_without_work": 5, "openings_a_day": 40},
+ "report": false
+}

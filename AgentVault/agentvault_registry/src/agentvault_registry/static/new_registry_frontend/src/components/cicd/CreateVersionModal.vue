@@ -34,6 +34,14 @@
             />
           </div>
 
+          <!-- V0692 92-M5: the agent's roles, where the registry offers a memory or the version in force already has some -->
+          <div v-if="rolesUnread" data-testid="version-roles-unread" role="alert" style="font-size:12px;color:var(--cicd-red);">
+            {{ t('agentCicdView.roles.unread') }}
+            <button type="button" class="cicd-btn cicd-btn-ghost cicd-btn-sm" data-action="read-roles" @click="readRoles">{{ t('agentCicdView.roles.retry') }}</button>
+          </div>
+          <RolesFields v-else-if="showRoles" :rows="rows" />
+          <div v-if="!namesOk" role="alert" style="font-size:11px;color:var(--cicd-red);">{{ t('agentCicdView.roles.names') }}</div>
+
           <!-- Flags row -->
           <div style="display:flex;gap:20px;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
@@ -78,14 +86,21 @@
 
 <script setup lang="ts">
 import { useEscapeClose } from '@/composables/useEscapeClose'
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useCICDStore } from '@/stores/cicd'
+import { cicdService } from '@/services/api/cicdService'
+import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import RolesFields from './RolesFields.vue'
+import { namesAreOwn, rolesOf, rowsOf, type RoleRow } from './roleRows'
 import './tp-cicd.css'
 
 const props = defineProps<{ agentDid: string }>()
 const emit = defineEmits<{ close: []; created: [version: any] }>()
 
 const cicdStore = useCICDStore()
+const { t } = useI18n()
+const { config } = useRegistryConfig()
 
 const form = ref({
   version: '',
@@ -96,7 +111,29 @@ const form = ref({
 const versionError = ref('')
 const isCreating = ref(false)
 
-const canCreate = computed(() => form.value.version && !versionError.value)
+// The roles of the version in force come along into the new one: a version without them would take them away once it is
+// activated. While they could not be read, nothing is created.
+const rows = ref<RoleRow[]>([])
+const hadRoles = ref(false)
+const rolesUnread = ref(false)
+const showRoles = computed(() => config.value.memory_mode === 'on' || hadRoles.value)
+const namesOk = computed(() => namesAreOwn(rows.value))
+
+async function readRoles() {
+  rolesUnread.value = false
+  const active = cicdStore.versions.find(v => v.is_active)
+  hadRoles.value = Object.keys(active?.artifacts?.roles || {}).length > 0
+  if (!active || !hadRoles.value) return
+  try {
+    const whole = await cicdService.getVersion(props.agentDid, active.id)
+    rows.value = rowsOf(whole.artifacts?.roles)
+  } catch {
+    rolesUnread.value = true
+  }
+}
+onMounted(readRoles)
+
+const canCreate = computed(() => form.value.version && !versionError.value && !rolesUnread.value && namesOk.value)
 
 function validateVersion() {
   const v = form.value.version
@@ -118,6 +155,7 @@ async function submit() {
       // §FESUITE — the server reads a top-level is_stable (and defaults it to TRUE); inside config_snapshot it was
       // ignored, so "Mark as stable" changed nothing and every version read stable.
       is_stable: form.value.mark_as_stable,
+      ...(rows.value.length || hadRoles.value ? { artifacts: { roles: rolesOf(rows.value) } } : {}),
     })
     if (form.value.auto_activate && result?.version_id) {
       await cicdStore.activateVersion(props.agentDid, result.version_id)

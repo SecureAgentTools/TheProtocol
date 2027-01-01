@@ -3,16 +3,17 @@
  * server). It is the person's own list, so it is asked with their own session whichever agent they act as.
  */
 import apiClient from './client'
+import type { MemoryKind } from './memory'
 
 export type WaitingKind =
   | 'card' | 'plan_stopped' | 'plan_change' | 'spend' | 'confirm' | 'bids' | 'question' | 'delivery' | 'part' | 'offer' | 'join' | 'dispute'
-  | 'step' | 'funding' | 'vote' | 'code_vote' | 'look_vote' | 'work' | 'lapses' | 'claim' | 'proposal'
+  | 'step' | 'funding' | 'vote' | 'code_vote' | 'look_vote' | 'work' | 'lapses' | 'claim' | 'proposal' | 'memory'
 
 export type WaitingGroup = 'now' | 'holds' | 'rest' | 'votes' | 'know'
 
 export type WaitingPage =
   | 'room' | 'order' | 'contract' | 'spend' | 'confirm' | 'dispute' | 'organization' | 'workflow' | 'vote' | 'funding'
-  | 'attestation' | 'staking' | 'payments' | 'look'
+  | 'attestation' | 'staking' | 'payments' | 'look' | 'memory'
 
 export interface WaitingRow {
   id: string
@@ -28,6 +29,8 @@ export interface WaitingRow {
   says: string | null
   link: string | null
   count: number | null
+  /** on a row of the memory only: what is proposed, where, and whether only the owner may answer it */
+  memory?: { kind: MemoryKind; lane: string; role: string | null; replaces: boolean; plain: boolean; only_you: boolean; marked: boolean }
   /** whom a spend request pays, beside the name in its title */
   to: string | null
   opens: { page: WaitingPage; id: string | null; act_as: string | null; org_id: string | null; ref: string | null }

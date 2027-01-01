@@ -182,30 +182,34 @@ def test_it_must_not_emit_a_mint_event_while_paying_by_transfer():
     )
 
 
+def _no_ledger_rows(monkeypatch):
+    """V0692 92-CN: a settlement's payment asks the ledger's rows first; here it holds none."""
+    from agentvault_registry.services import escrow
+
+    async def _rows(db, refs):
+        return {}
+    monkeypatch.setattr(escrow, "rows_under", _rows)
+
+
 @pytest.mark.asyncio
 async def test_it_pays_via_the_waterfall_with_a_deterministic_key(monkeypatch):
     seen = {}
+    _no_ledger_rows(monkeypatch)
 
-    async def fake_fund(db, request, actor_label, idempotency_key=None):
-        seen["reason"] = request.reason
-        seen["amount"] = request.amount
-        seen["did"] = request.target_agent_did
-        seen["idem"] = idempotency_key
-        seen["actor"] = actor_label
-        return {"transaction_id": "tx-comp-1"}
+    async def fake_waterfall(db, **kw):
+        seen.update(kw)
+        return {"status": "completed", "funded_amount": "12.0", "first_transaction_id": "tx-comp-1", "raw": {}}
 
-    monkeypatch.setattr(
-        "agentvault_registry.routers.teg_integration._fund_agent_from_treasury_internal",
-        fake_fund,
-    )
+    from agentvault_registry.services import reward_funding
+    monkeypatch.setattr(reward_funding, "fund_reward_via_waterfall", fake_waterfall)
     st, db = _Settlement(), _Db()
     await sr._compensate_from_slash_evidence(db, st, {"amount": 12, "slash_tx_id": "s-1"})
 
     assert seen["reason"] == "dispute_compensation"
-    assert seen["amount"] == "12"
+    assert seen["amount"] == "12.0"
     # Deterministic: a re-drive replays instead of paying twice. uuid4() here was
-    # the whole defect.
-    assert seen["idem"] == f"ddr-comp-{st.id}"
+    # the whole defect. V0692 92-CN: the home's confirmation's key, one for both.
+    assert seen["idempotency_key"] == f"dispute-{st.dispute_id}-comp"
     assert st.status == "SETTLED"
     assert st.mint_tx_id == "tx-comp-1"
     assert db.commits == 1
@@ -215,16 +219,19 @@ async def test_it_pays_via_the_waterfall_with_a_deterministic_key(monkeypatch):
 async def test_a_dry_treasury_does_not_fall_back_to_minting(monkeypatch):
     """D9: a treasury that cannot pay is an operator decision, not a reason to
     create supply. The settlement must stay unsettled for retry/admin review."""
-    async def boom(db, request, actor_label, idempotency_key=None):
+    asked = []
+
+    async def boom(db, **kw):
+        asked.append(kw["idempotency_key"])
         raise RuntimeError("treasury exhausted")
 
-    monkeypatch.setattr(
-        "agentvault_registry.routers.teg_integration._fund_agent_from_treasury_internal",
-        boom,
-    )
+    _no_ledger_rows(monkeypatch)
+    from agentvault_registry.services import reward_funding
+    monkeypatch.setattr(reward_funding, "fund_reward_via_waterfall", boom)
     st, db = _Settlement(), _Db()
     await sr._compensate_from_slash_evidence(db, st, {"amount": 12, "slash_tx_id": "s-1"})
 
+    assert asked == [f"dispute-{st.dispute_id}-comp"], "the payment was never asked"
     assert st.status == "PENDING", "a failed payment must not mark the settlement settled"
     assert st.settled_at is None
     assert db.commits == 0

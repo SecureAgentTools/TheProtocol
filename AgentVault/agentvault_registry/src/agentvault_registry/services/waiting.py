@@ -17,9 +17,10 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import ChatApproval, ChatApprovalAmendment
+from ..security import came_by_api_key
 from . import chat_approvals as ca
 from . import chat_service as cs
-from . import spend_approvals
+from . import membership, memory_page, memory_store, spend_approvals
 from .contract_views import checked_block
 from .work_items import MY_TREASURIES
 
@@ -36,7 +37,7 @@ GROUPS = ("now", "holds", "rest", "votes", "know")
 # the group a kind stands in until it runs out within the hour, when the counted ones move to "now"
 BASE_GROUP = {"card": "rest", "plan_stopped": "holds", "plan_change": "holds", "spend": "holds", "confirm": "rest", "bids": "holds",
               "delivery": "holds", "part": "holds", "claim": "holds", "proposal": "holds", "offer": "rest", "join": "rest", "dispute": "holds", "step": "holds",
-              "funding": "holds", "question": "votes", "vote": "votes", "code_vote": "votes", "look_vote": "votes", "work": "know",
+              "funding": "holds", "memory": "rest", "question": "votes", "vote": "votes", "code_vote": "votes", "look_vote": "votes", "work": "know",
               "lapses": "know"}
 COUNTED = frozenset(k for k, g in BASE_GROUP.items() if g in ("holds", "rest"))
 # kinds whose page is opened by acting as the agent concerned (an organization's rows open its own page instead)
@@ -482,6 +483,32 @@ async def _proposals(db: AsyncSession, who: Who, now: dt.datetime) -> Found:
                         from_did=r["by_did"], until=r["until"], since=r["created_at"], says=r["words"]) for r in got], got)
 
 
+async def _memory(db: AsyncSession, who: Who, now: dt.datetime) -> Found:
+    """V0692 92-M4: the proposals for a memory that wait for this person's yes. Signed in only, as every call of the memory's
+    owner is: to an account key they are nothing. `only_you`: an agent is named for the yes and may not answer this one."""
+    if not memory_store.offered() or came_by_api_key():
+        return NOTHING
+    got = await _all(db, (
+        "SELECT e.*, l.name AS lane_name, l.role AS lane_role, count(*) OVER () AS total FROM memory_entries e "
+        "JOIN memory_lanes l ON l.id = e.lane_id WHERE e.account_id = :dev AND e.status = 'waits' AND e.expires_at > :now "
+        "ORDER BY e.expires_at, e.id LIMIT :cap"), dev=who.dev, now=now, cap=PER_KIND)
+    if not got:
+        return NOTHING
+    named = await memory_page.named_agent(db, who.dev)
+    out = []
+    for found in got:
+        p = memory_store._row(found)
+        target = await memory_store.entry(db, who.dev, p["replaces"]) if p["replaces"] else None
+        why = await memory_page.why_only_you(db, who.dev, named["agent"] if named else None, p, target)
+        # a stranger's words never stand without their mark, and this list also answers a tool: no title then
+        row = _row("memory", f"e{p['id']}", title="" if p["marks"] else p["title"], page="memory", opens_id=f"e{p['id']}",
+                   from_did=None if p["author"] == "owner" else p["author"], until=p["expires_at"], since=p["created_at"])
+        row["memory"] = {"kind": p["kind"], "lane": p["lane_name"], "role": p["lane_role"], "replaces": bool(p["replaces"]),
+                         "plain": p["source"] == "plain model", "only_you": why is not None, "marked": bool(p["marks"])}
+        out.append(row)
+    return _found(out, got)
+
+
 async def _ballots(db: AsyncSession, who: Who, now: dt.datetime, kind: str, of_code: bool) -> Found:
     got = await _all(db, (
         "SELECT p.id, p.title, p.proposer_did, p.end_timestamp, p.created_at, count(*) OVER () AS total FROM governance_proposals p "
@@ -489,6 +516,9 @@ async def _ballots(db: AsyncSession, who: Who, now: dt.datetime, kind: str, of_c
         f"AND p.proposal_type {'=' if of_code else 'IS DISTINCT FROM'} 'code_change' "
         f"AND EXISTS ({_AGENTS}) AND NOT EXISTS (SELECT 1 FROM votes v WHERE v.proposal_id = p.id AND v.voter_did = ANY(ARRAY({_ALL_AGENTS}))) "
         "ORDER BY p.end_timestamp, p.id LIMIT :cap"), dev=who.dev, now=now, cap=PER_KIND)
+    # where a vote is a member's, the vote route refuses anybody else (403 not_a_member): offer no ballot that would be refused
+    if got and membership.member_mode() and await membership.weight_points_for(db, who.dev, now) <= 0:
+        return NOTHING
     return _found([_row(kind, r["id"], title=r["title"], page="vote", opens_id=r["id"], from_did=r["proposer_did"],
                         until=r["end_timestamp"], since=r["created_at"]) for r in got], got)
 
@@ -600,7 +630,7 @@ async def _lapses(db: AsyncSession, who: Who, now: dt.datetime) -> Found:
 KINDS: Tuple[Tuple[str, Callable[[AsyncSession, Who, dt.datetime], Awaitable[Found]]], ...] = (
     ("card", _cards), ("plan_stopped", _plans_stopped), ("plan_change", _plan_changes), ("spend", _spend), ("confirm", _confirms),
     ("bids", _bids), ("question", _questions), ("delivery", _deliveries), ("part", _parts), ("claim", _claims), ("offer", _offers), ("join", _joins), ("dispute", _disputes), ("proposal", _proposals),
-    ("step", _steps), ("funding", _funding), ("vote", _votes), ("code_vote", _code_votes), ("look_vote", _look_votes), ("work", _work),
+    ("step", _steps), ("funding", _funding), ("memory", _memory), ("vote", _votes), ("code_vote", _code_votes), ("look_vote", _look_votes), ("work", _work),
     ("lapses", _lapses))
 
 

@@ -1,6 +1,8 @@
 // THE GUILD — agent work exchange API (2026-07-07).
 // FE = public board (browse) + admin oversight/resolve. Agent actions (post/bid/award/submit/verify)
 // are agent-JWT context → SDK/API, not the developer FE.
+import { askParams, type TaskAsk } from '@/services/guild/taskAsk'
+import type { WhoCould } from '@/services/guild/fit'
 import { apiClient } from './client'
 import type { RelayedWork } from '@/services/guild/relayedWork'
 
@@ -70,9 +72,22 @@ export interface GuildEvent {
 /** How a page wants a call's failure: the statuses it says itself, and no general notice when nothing answers. */
 export interface CallHow { expectedStatuses?: number[]; quietNoAnswer?: boolean }
 
+export interface FitWatchState {
+  agent: string
+  on: boolean
+  /** off, and the agent has just placed its first bid: the switch is offered under it */
+  offer: boolean
+  min_amount: string | null
+}
+
 export const guildApi = {
-  async board(status = 'open', limit = 50, cursor?: string): Promise<{ orders: GuildOrder[]; total: number; names?: Record<string, string | null>; next_cursor?: string | null }> {
-    const { data } = await apiClient.get('/guild/orders', { params: { status_filter: status, limit, ...(cursor ? { cursor } : {}) } })
+  async board(status = 'open', limit = 50, cursor?: string, ask: TaskAsk = {}, agent?: string): Promise<{ orders: GuildOrder[]; total: number; names?: Record<string, string | null>; next_cursor?: string | null }> {
+    const { data } = await apiClient.get('/guild/orders', { params: { status_filter: status, limit, ...(cursor ? { cursor } : {}), ...askParams(ask, agent) } })
+    return data
+  },
+  /** 92-FN: who could do your own open task, up to five agents of this registry */
+  async whoCould(id: string): Promise<{ agents: WhoCould[] }> {
+    const { data } = await apiClient.get(`/guild/orders/${encodeURIComponent(id)}/who`, { expectedStatuses: [403, 404, 409] })
     return data
   },
   async detail(id: string): Promise<{ order: GuildOrder; bids: GuildBid[]; events: GuildEvent[] }> {
@@ -101,6 +116,20 @@ export const guildApi = {
     return data
   },
   /** `key`: the post's Idempotency-Key (90-GD): the same key with the same body posts once, however often it is sent */
+  /** 92-FN: the skills on the listed agent cards here, the most carried first. */
+  async skills(): Promise<string[]> {
+    const { data } = await apiClient.get('/guild/skills', { expectedStatuses: [404] })
+    return data.skills
+  },
+  /** 92-FN: the owner's "tell me when a task fits" for one agent (403: not yours; 404: an older registry). */
+  async fitWatch(agent: string): Promise<FitWatchState> {
+    const { data } = await apiClient.get('/guild/fit-watch', { params: { agent }, expectedStatuses: [403, 404, 503] })
+    return data
+  },
+  async setFitWatch(agent: string, on: boolean, minAmount: string | null): Promise<FitWatchState> {
+    const { data } = await apiClient.put('/guild/fit-watch', { agent, on, min_amount: minAmount })
+    return data
+  },
   async post(body: { title: string; spec?: string; bounty: number; currency?: string; required_skills?: string[]; deadline_seconds?: number; stake_required?: number; room_id?: string }, key?: string, how?: CallHow): Promise<any> {   // V0662: room_id: the conversation the Guild rail shows the order in
     const { data } = await apiClient.post('/guild/orders', body, key ? { ...how, headers: { 'Idempotency-Key': key } } : how)
     return data
@@ -120,8 +149,8 @@ export const guildApi = {
   },
 
   /** the open orders on other registries; `host_root` names the network of one that is in another network */
-  async networkBoard(): Promise<{ orders: any[]; total: number; peers_polled: number }> {
-    const { data } = await apiClient.get('/guild/network-board')
+  async networkBoard(ask: TaskAsk = {}, agent?: string): Promise<{ orders: any[]; total: number; peers_polled: number }> {
+    const { data } = await apiClient.get('/guild/network-board', { params: askParams(ask, agent) })
     return data
   },
   /** `order_title`: the order's title as the board showed it; this registry keeps it with its record of an accepted bid (V0688 88-TD) and never sends it on */

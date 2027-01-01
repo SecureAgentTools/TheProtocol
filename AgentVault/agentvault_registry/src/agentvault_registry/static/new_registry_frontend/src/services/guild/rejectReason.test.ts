@@ -2,7 +2,7 @@
 // it as the complainant's first statement (routers/guild.py verify: statement=body.feedback).
 import { describe, expect, it } from 'vitest'
 import { REJECT_REASON_MAX, rejectReasonReady, verifyFeedback } from './rejectReason'
-import board from '../../views/GuildBoard.vue?raw'
+import detail from '../../components/workDesk/WorkDetail.vue?raw'
 import orderActs from '../../components/workDesk/OrderActs.vue?raw'
 import acceptActs from '../../components/guild/AcceptActs.vue?raw'
 
@@ -32,7 +32,7 @@ describe('the block that accepts or rejects', () => {
     expect(acceptActs).toMatch(/:disabled="[^"]*!rejectReasonReady\(reason\)/)
   })
 
-  it('is what the guild board shows', () => {
-    expect(board).toContain('<OrderActs ')
+  it("is what the desk's pane shows", () => {
+    expect(detail).toContain('<OrderActs ')
   })
 })

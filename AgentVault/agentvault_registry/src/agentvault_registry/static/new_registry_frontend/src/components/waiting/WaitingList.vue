@@ -16,6 +16,7 @@ import { rememberUiMode } from '@/services/uiMode'
 import { agentCredentialsStore } from '@/services/agentCredentialsStore'
 import { humanLeft } from '@/services/bridge/attention'
 import { doorOf, needsSomeAgent } from '@/services/waiting/doors'
+import { KIND_WORDS } from '@/services/memory/words'
 import type { WaitingGroup, WaitingRow } from '@/services/api/waiting'
 import { appLocale } from '@/services/appLocale'
 
@@ -44,11 +45,18 @@ const now = computed(() => {
 
 const items = computed<WaitingRow[]>(() => store.answer?.items || [])
 const of = (g: WaitingGroup) => items.value.filter(r => r.group === g)
+/* questions stand with the votes (neither counts as a decision about units); the heading names what is there */
+const votesTitle = computed(() => {
+  const there = of('votes')
+  if (!there.some(r => r.kind === 'question')) return t('waiting.group.votes', 'Votes')
+  return there.every(r => r.kind === 'question') ? t('waiting.group.questions', 'Questions')
+    : t('waiting.group.votesQuestions', 'Votes and questions')
+})
 const sections = computed(() => ([
   { id: 'now' as const, title: t('waiting.group.now', 'Ends within the hour') },
   { id: 'holds' as const, title: t('waiting.group.holds', 'Holds something up') },
   { id: 'rest' as const, title: t('waiting.group.rest', 'Waiting for you') },
-  { id: 'votes' as const, title: t('waiting.group.votes', 'Votes') },
+  { id: 'votes' as const, title: votesTitle.value },
 ]).map(s => ({ ...s, rows: of(s.id) })).filter(s => s.rows.length))
 const good = computed(() => of('know'))
 const vaultLocked = computed(() => {
@@ -71,7 +79,7 @@ const KINDS: Record<string, [string, string]> = {
   step: ['waiting.kind.step', 'Run needs you'], funding: ['waiting.kind.funding', 'Funding requests'],
   vote: ['waiting.kind.vote', 'Vote'], code_vote: ['waiting.kind.codeVote', 'Code change ballot'], look_vote: ['waiting.kind.lookVote', 'Look to vote on'],
   work: ['waiting.kind.work', 'Work to hand in'], claim: ['waiting.kind.claim', 'Asks for payment'],
-  proposal: ['waiting.kind.proposal', 'Proposal to answer'],
+  proposal: ['waiting.kind.proposal', 'Proposal to answer'], memory: ['waiting.kind.memory', 'Memory'],
 }
 function kindOf(r: WaitingRow): string {
   if (r.kind === 'lapses') {
@@ -98,6 +106,8 @@ function titleOf(r: WaitingRow): string {
     case 'claim': return (r.count || 0) > 1 ? tp('waiting.title.claim', '{who} asks for {n} payments', { who: fromName(r), n: r.count })
       : tp('waiting.title.claimOne', '{who} asks for a payment', { who: fromName(r) })
     case 'lapses': return r.opens.page === 'staking' ? t('waiting.title.payout', 'Payout on locked units') : r.title
+    // a marked proposal comes without its title: a stranger's words never stand without their mark
+    case 'memory': return r.memory?.marked ? t('waiting.title.marked', 'Holds a stranger\'s words') : r.title
     default: return r.title
   }
 }
@@ -115,6 +125,12 @@ function whoOf(r: WaitingRow): string {
     const date = r.until ? new Date(r.until).toLocaleString(appLocale(), { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : '—'
     parts.push((r.count || 0) > 1 ? tp('waiting.who.claim', 'the first is paid on {date} if nobody answers', { date })
       : tp('waiting.who.claimOne', 'paid on {date} if nobody answers', { date }))
+  }
+  else if (r.kind === 'memory' && r.memory) {
+    const what = KIND_WORDS[r.memory.kind]
+    parts.push(tp('waiting.who.memory', '{kind} in {lane}', { kind: t(what[0], what[1]), lane: r.memory.lane }))
+    if (r.from) parts.push(r.memory.replaces ? tp('waiting.who.memoryChange', '{name} wants to change it', { name: fromName(r) })
+      : tp('waiting.who.memoryNew', '{name} proposes it', { name: fromName(r) }))
   }
   else if (r.kind === 'look_vote') parts.push(t('waiting.who.lookVote', 'you vote as an owner or admin'))
   else if (r.from && r.kind !== 'join' && r.kind !== 'spend') parts.push(tp('waiting.who.from', 'from {name}', { name: fromName(r) }))
@@ -203,7 +219,7 @@ async function open(r: WaitingRow) {
           <button type="button" class="wl-open" :data-testid="'wl-open-' + r.id" :disabled="opening === r.id" @click="open(r)">
             <span class="wl-what">{{ kindOf(r) }}</span>
             <span class="wl-main">
-              <span class="wl-title">{{ titleOf(r) }}</span>
+              <span class="wl-title">{{ titleOf(r) }}<span v-if="r.memory?.only_you" class="wl-tag" data-testid="wl-only-you">{{ t('waiting.onlyYou', 'Only you') }}</span></span>
               <span class="wl-who">{{ whoOf(r) }}</span>
               <span v-if="r.says" class="wl-says">{{ r.says }}</span>
               <span v-if="console_(r)" class="wl-console">{{ t('waiting.console', 'opens the full console') }}</span>
@@ -280,6 +296,7 @@ async function open(r: WaitingRow) {
 .wl-what { font-size: 0.7rem; letter-spacing: 0.03em; text-transform: uppercase; color: var(--nc-primary); padding-top: 0.15rem; }
 .wl-main { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
 .wl-title { font-weight: 600; font-size: 0.9rem; overflow-wrap: anywhere; }
+.wl-tag { display: inline-block; margin-left: 0.5rem; padding: 0 8px; border: 1px solid var(--nc-warning); border-radius: 999px; font-size: 0.64rem; font-weight: 400; letter-spacing: 0.08em; text-transform: uppercase; color: var(--nc-warning); white-space: nowrap; }
 .wl-who { font-size: 0.78rem; color: var(--nc-text-secondary); overflow-wrap: anywhere; }
 .wl-says { font-size: 0.8rem; color: var(--nc-text-secondary); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere; }

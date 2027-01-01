@@ -225,11 +225,11 @@ def test_the_cursor_round_trips_at_full_precision_and_a_foreign_one_is_refused()
 
 def test_an_unknown_filter_is_echoed_as_not_applied_and_a_known_one_that_cannot_run_says_why():
     applied, not_applied = wi.parse_filters({"scope": "mine", "state": ["open,agreed"], "has_test": True},
-                                            query_keys=["scope", "state", "colour", "has_test", "limit", "sort"],
+                                            query_keys=["scope", "state", "colour", "has_test", "limit", "shape"],
                                             developer=True, admin=False, tests_served=False)
     assert applied == {"scope": "mine", "state": ["open", "agreed"]}
     names = {n["name"]: n["why"] for n in not_applied}
-    assert set(names) == {"colour", "sort", "has_test"}
+    assert set(names) == {"colour", "shape", "has_test"}
     assert "not a filter of this read" in names["colour"] and "GUILD_ACCEPTANCE_MODE" in names["has_test"]
     applied, not_applied = wi.parse_filters({"scope": "board"}, query_keys=["scope"], developer=False, admin=False, tests_served=True)
     assert applied == {"scope": "board"} and not_applied == []

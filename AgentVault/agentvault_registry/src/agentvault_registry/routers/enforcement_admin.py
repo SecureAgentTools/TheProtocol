@@ -21,9 +21,10 @@ Auth: Admin JWT required on all endpoints.
 Spec: Economic Engine §4.7, §4.9
 """
 import logging
-from typing import Dict, Any, Literal, Optional
+from decimal import Decimal
+from typing import Annotated, Dict, Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Security
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status, Query, Security
 from pydantic import BaseModel, Field
 from sqlalchemy import text as sa_text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,7 +114,31 @@ async def slash_stake_execute(
     request: SlashStakeRequest,
     db: AsyncSession = Depends(get_db),
     admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
+    """With an `Idempotency-Key` header, a repeat of the same request releases and takes nothing more."""
+    from agentvault_registry.services.idempotency.cache import caller_key, developer_caller, run_once
+    from agentvault_registry.services.slash_order import move_key
+
+    who = developer_caller(admin.id)
+    # the release keeps its own record under this key, so a request that runs again moves nothing twice
+    slash_key = move_key(f"press-{caller_key(who, idempotency_key)}", agent_did, "stake") if idempotency_key else None
+    return await run_once("enforcement.slash_stake", idempotency_key,
+                          {"agent_did": agent_did, **request.model_dump(mode="json")},
+                          principal=who, response=http_response, answer_not_kept=_slash_not_final,
+                          run=lambda _attempt: _slash_stake(agent_did, request, db, admin, slash_key))
+
+
+def _slash_not_final(answer: Any) -> bool:
+    """Held by a funds hold, or with a move the TEG did not confirm: asked again under the same key, never answered from memory."""
+    if not isinstance(answer, dict):
+        return True
+    return bool(answer.get("slash_error") or answer.get("slash_unknown")) or (
+        Decimal(str(answer.get("penalty_moved") or 0)) < Decimal(str(answer.get("penalty") or 0)))
+
+
+async def _slash_stake(agent_did: str, request: SlashStakeRequest, db: AsyncSession, admin: Developer, slash_key: Optional[str]):
     logger.info(f"[EnforcementAdmin] Slash by {email_for_log(admin.email)}: {agent_did}, amt={request.amount}")
     service = get_force_unstake_service()
     try:
@@ -124,6 +149,7 @@ async def slash_stake_execute(
             admin_did=f"did:developer:{admin.id}",
             reason=request.reason,
             act=act_words.administrator(admin),
+            slash_key=slash_key,
         )
     except ForceUnstakeError as e:
         from agentvault_registry.services.force_unstake import FundsHeldError
@@ -173,7 +199,20 @@ async def record_offense(
     request: RecordOffenseRequest,
     db: AsyncSession = Depends(get_db),
     admin: Developer = Security(security.require_admin_flag("admin_enforcement")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
+    """With an `Idempotency-Key` header, a repeat of the same request answers the first result and records no second offense."""
+    from agentvault_registry.services.idempotency.cache import developer_caller, run_once
+
+    return await run_once("enforcement.record_offense", idempotency_key,
+                          {"agent_did": agent_did, **request.model_dump(mode="json")},
+                          principal=developer_caller(admin.id), response=http_response,
+                          run=lambda attempt: _record_offense(agent_did, request, db, admin, attempt),
+                          error_moved_nothing=lambda status_code, _detail: status_code < 500)
+
+
+async def _record_offense(agent_did, request, db, admin, attempt):
     from agentvault_registry.services.enforcement_engine import get_enforcement_engine
     engine = get_enforcement_engine()
     # V0688 87-FU: the administrator who recorded it, and what was typed, in the audit log: the engine's commit writes this row with the record
@@ -181,6 +220,7 @@ async def record_offense(
     act_words.keep(db, action="enforcement.offense_recorded", actor=act_words.administrator(admin), target_type="agent", target_id=agent_did,
                    words={"reference": request.reference}, severity="warning", offense_type=request.offense_type,
                    disputed_amount=request.disputed_amount)
+    attempt.mark_dispatched()
     action = await engine.evaluate_dispute_outcome(
         db=db,
         defendant_did=agent_did,

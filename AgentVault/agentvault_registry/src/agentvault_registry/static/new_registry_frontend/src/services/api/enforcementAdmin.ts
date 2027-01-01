@@ -163,14 +163,15 @@ export const enforcementAdmin = {
   async slashPreview(did: string, amount: number): Promise<SlashPreview> {
     return (await apiClient.get(`${BASE}/agents/${encodeURIComponent(did)}/slash-preview`, { params: { amount } })).data
   },
-  async slashStake(did: string, amount: number, reason: string) {
-    return (await apiClient.post(`${BASE}/agents/${encodeURIComponent(did)}/slash-stake`, { amount, reason })).data
+  async slashStake(did: string, amount: number, reason: string, idempotencyKey: string) {
+    return (await apiClient.post(`${BASE}/agents/${encodeURIComponent(did)}/slash-stake`, { amount, reason },
+      { headers: { 'Idempotency-Key': idempotencyKey } })).data
   },
   async agentStatus(did: string): Promise<EnforcementStatus> {
     return (await apiClient.get(`${BASE}/agents/${encodeURIComponent(did)}/status`)).data
   },
-  async recordOffense(did: string, p: { offense_type: string; severity: number; reference?: string; disputed_amount?: number }) {
-    return (await apiClient.post(`${BASE}/agents/${encodeURIComponent(did)}/record-offense`, p)).data
+  async recordOffense(did: string, p: { offense_type: string; severity: number; reference?: string; disputed_amount?: number }, key: string) {
+    return (await apiClient.post(`${BASE}/agents/${encodeURIComponent(did)}/record-offense`, p, { headers: { 'Idempotency-Key': key } })).data
   },
   async pauseRewards(did: string, duration_days: number, reason: string) {
     return (await apiClient.post(`${BASE}/agents/${encodeURIComponent(did)}/pause-rewards`, { duration_days, reason })).data

@@ -83,10 +83,12 @@ updateWebhook uploadRegistryCardIcon verify2FA withdrawCodeChange withdrawOrgani
 # (V0691_ROUNDS below), 91-IN's two plan tools with their live rows (V0691_PLANS below), 91-BD's three (a changed bid, a
 # changed order, questions) with 91-OR (V0691_OPEN below). 91-GL's two wait (a limit test: they move nothing,
 # tests/test_limit_tests_91gl_db.py holds them through the routes meanwhile); so do 91-PD's two acts, whose rows come with
-# the tester's walks
+# the tester's walks. V0692 92-CN's end of a disputed contract waits too: it needs a contract of the run's own in dispute
+# (tests/test_mcp_two_routes_whole_92cn.py holds what the tool sends meanwhile)
 WAITING = frozenset("""
 startLimitTest actInLimitTest
 answerPaymentClaims sayPaymentDelivered
+adminResolveContract
 """.split())
 
 # V0690 90-RT's acting room tools, held since 90-MV point 1 by the room-door flows of the federation suite, which open every door

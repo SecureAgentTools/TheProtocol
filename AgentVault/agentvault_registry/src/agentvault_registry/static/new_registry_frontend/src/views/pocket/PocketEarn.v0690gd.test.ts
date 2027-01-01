@@ -509,3 +509,24 @@ describe('"Post a task"', () => {
     expect(second[0]).toEqual(first[0])
   })
 })
+
+describe('"Fits" on the phone (92-FN)', () => {
+  const fit = (over: Record<string, any> = {}) => ({ can: true, bid: false, refusals: [], because: [], meant_for: null, ...over })
+  it('asks both reads for the acting agent and counts what it cannot take', async () => {
+    h.acting = ME
+    h.route.query = { fits: '1' }
+    h.guild.board = vi.fn().mockResolvedValue({ orders: [{ ...BOARD, fit: fit({ because: [{ kind: 'done', times: 3 }] }) },
+      { ...BOARD, id: 'gwo_no', title: 'Audit the export', fit: fit({ can: false, refusals: [{ rule: 'collateral', words: 'Not enough units for the collateral.' }] }) }], names: {} })
+    h.guild.networkBoard = vi.fn().mockResolvedValue({ orders: [], peers_polled: 0 })
+    const w = await open()
+    expect(h.guild.board).toHaveBeenLastCalledWith('open', 50, undefined, { fits: '1' }, ME)
+    expect(h.guild.networkBoard).toHaveBeenLastCalledWith({ fits: '1' }, ME)
+    expect(w.findAll('[data-testid="pe-find-order"]')).toHaveLength(1)
+    expect(w.text()).toContain('You did this kind of work 3 times')
+    expect(id(w, 'pe-cannot').text()).toBe('1 more that Mine cannot take')
+    await id(w, 'pe-cannot').trigger('click')
+    expect(w.findAll('[data-testid="pe-find-order"]')).toHaveLength(2)
+    expect(w.text()).toContain('Not enough units for the collateral.')
+    h.route.query = {}
+  })
+})

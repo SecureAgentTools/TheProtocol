@@ -121,6 +121,9 @@ export interface MyBook {
   as_of: string
 }
 
+// 92-UK: the key of one press (services/money/keptSend.ts); the registry counts the request once under it
+const keyed = (key?: string): [] | [{ headers: { 'Idempotency-Key': string } }] => (key ? [{ headers: { 'Idempotency-Key': key } }] : [])
+
 class ExchangeService {
   async listings(): Promise<{ listings: Listing[]; count: number }> {
     const { data } = await apiClient.get('/agora/listings')
@@ -173,8 +176,8 @@ class ExchangeService {
     listing: string; side: 'buy' | 'sell'; order_type: 'limit' | 'market'
     qty: number; price?: string; client_order_id?: string; ttl_seconds?: number
     tif?: 'gtc' | 'ioc' | 'fok'; post_only?: boolean; stop_price?: string
-  }): Promise<PlaceOrderResult> {
-    const { data } = await apiClient.post('/agora/orders', body)
+  }, key?: string): Promise<PlaceOrderResult> {
+    const { data } = await apiClient.post('/agora/orders', body, ...keyed(key))
     return data
   }
 
@@ -201,42 +204,42 @@ class ExchangeService {
     return data
   }
 
-  async ipoBuy(ref: string, qty: number): Promise<{ purchase_id: string; status: string; qty: number; amount: string }> {
-    const { data } = await apiClient.post(`/agora/listings/${encodeURIComponent(ref)}/launch/buy`, { qty })
+  async ipoBuy(ref: string, qty: number, key?: string): Promise<{ purchase_id: string; status: string; qty: number; amount: string }> {
+    const { data } = await apiClient.post(`/agora/listings/${encodeURIComponent(ref)}/launch/buy`, { qty }, ...keyed(key))
     return data
   }
 
   async createListing(body: {
     organization_id: string; symbol: string; total_shares: number; ipo_float: number
     ipo_price: string; funding_agent_did: string; display_name?: string
-  }): Promise<Listing & { note?: string }> {
-    const { data } = await apiClient.post('/agora/listings', body)
+  }, key?: string): Promise<Listing & { note?: string }> {
+    const { data } = await apiClient.post('/agora/listings', body, ...keyed(key))
     return data
   }
 
-  async declareDividend(ref: string, perShare: string): Promise<{ dividend_id: string; total_amount: string; status: string }> {
-    const { data } = await apiClient.post(`/agora/listings/${encodeURIComponent(ref)}/distributions`, { per_share: perShare })
+  async declareDividend(ref: string, perShare: string, key?: string): Promise<{ dividend_id: string; total_amount: string; status: string }> {
+    const { data } = await apiClient.post(`/agora/listings/${encodeURIComponent(ref)}/distributions`, { per_share: perShare }, ...keyed(key))
     return data
   }
 
   // §V0113 Phase 2 — org treasury spend actions (org-admin gated server-side).
-  async treasuryDividend(orgId: string, symbol: string, perShare: string): Promise<{ dividend_id: string; total_amount: string; status: string }> {
-    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/distribution`, { per_share: perShare })
+  async treasuryDividend(orgId: string, symbol: string, perShare: string, key?: string): Promise<{ dividend_id: string; total_amount: string; status: string }> {
+    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/distribution`, { per_share: perShare }, ...keyed(key))
     return data
   }
 
-  async treasuryBuyback(orgId: string, symbol: string, qty: number, limitPrice: string): Promise<{ order_id: string; order_status: string; status: string }> {
-    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/buy`, { qty, limit_price: limitPrice })
+  async treasuryBuyback(orgId: string, symbol: string, qty: number, limitPrice: string, key?: string): Promise<{ order_id: string; order_status: string; status: string }> {
+    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/buy`, { qty, limit_price: limitPrice }, ...keyed(key))
     return data
   }
 
-  async treasuryTransfer(orgId: string, symbol: string, destDid: string, amount: string, reserveFloor?: string): Promise<{ transaction_id: string; status: string }> {
-    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/transfer`, { dest_did: destDid, amount, reserve_floor: reserveFloor })
+  async treasuryTransfer(orgId: string, symbol: string, destDid: string, amount: string, reserveFloor?: string, key?: string): Promise<{ transaction_id: string; status: string }> {
+    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/transfer`, { dest_did: destDid, amount, reserve_floor: reserveFloor }, ...keyed(key))
     return data
   }
 
-  async treasurySweep(orgId: string, fromSymbol: string, toSymbol: string, amount: string): Promise<{ transaction_id: string; status: string }> {
-    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(fromSymbol)}/sweep`, { to_symbol: toSymbol, amount })
+  async treasurySweep(orgId: string, fromSymbol: string, toSymbol: string, amount: string, key?: string): Promise<{ transaction_id: string; status: string }> {
+    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(fromSymbol)}/sweep`, { to_symbol: toSymbol, amount }, ...keyed(key))
     return data
   }
 
@@ -247,8 +250,8 @@ class ExchangeService {
   }
 
   // §P1.2 treasury market-sell (distribute shares at market via the CLOB)
-  async treasurySell(orgId: string, symbol: string, qty: number, orderType: string, limitPrice?: string, minRetained?: number): Promise<{ status: string; order_id: string; order_status: string }> {
-    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/sell`, { qty, order_type: orderType, limit_price: limitPrice, min_retained: minRetained })
+  async treasurySell(orgId: string, symbol: string, qty: number, orderType: string, limitPrice?: string, minRetained?: number, key?: string): Promise<{ status: string; order_id: string; order_status: string }> {
+    const { data } = await apiClient.post(`/agora/organizations/${encodeURIComponent(orgId)}/treasury/${encodeURIComponent(symbol)}/sell`, { qty, order_type: orderType, limit_price: limitPrice, min_retained: minRetained }, ...keyed(key))
     return data
   }
 
@@ -421,8 +424,8 @@ class ExchangeService {
   async passportOrder(body: {
     venue_registry: string; listing: string; qty: number
     price: string; side?: 'buy' | 'sell'; fx_buffer_pct?: number
-  }): Promise<any> {
-    const { data } = await apiClient.post('/agora/passport/orders', body)
+  }, key?: string): Promise<any> {
+    const { data } = await apiClient.post('/agora/passport/orders', body, ...keyed(key))
     return data
   }
 

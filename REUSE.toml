@@ -13,10 +13,10 @@ precedence = "override"
 SPDX-FileCopyrightText = "2025-2026 Raphael Zbigniew Jeziorny"
 SPDX-License-Identifier = "AGPL-3.0-or-later"
 
-# The SDKs, the agent library, the CLI and the independent auditor
+# The SDKs, the agent library, the CLI, the independent auditor, the session keeper and the memory programs
 [[annotations]]
 path = ["theprotocol-sdk/**", "AgentVault/agentvault_library/**", "AgentVault/agentvault_server_sdk/**",
-        "AgentVault/agentvault_cli/**", "Agents/TheAuditor/**"]
+        "AgentVault/agentvault_cli/**", "Agents/TheAuditor/**", "scripts/keeper/**", "scripts/memory/**"]
 precedence = "override"
 SPDX-FileCopyrightText = "2025-2026 Raphael Zbigniew Jeziorny"
 SPDX-License-Identifier = "Apache-2.0"

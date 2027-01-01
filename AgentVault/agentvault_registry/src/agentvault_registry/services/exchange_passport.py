@@ -38,7 +38,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, NamedTuple, Optional, Tuple
 
 import httpx
-from sqlalchemy import func, select, text, tuple_
+from sqlalchemy import func, or_, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agentvault_registry.models import (
@@ -689,6 +689,8 @@ async def accept_federated_order(
     price = Decimal(str(body.get("price") or "0"))
     if qty <= 0 or price <= 0:
         raise PassportError(422, "qty and price must be > 0")
+    # 92-UK2: the home registry's own name for this act (a registry before it sends none): the same name, the same order
+    ref = str(body.get("order_ref") or "")[:24]     # the row name has room for 64 characters
     if side == "sell":
         # §2026-06-20 PASSPORT SELL (bidirectional): the foreign agent sells shares it
         # ALREADY holds on this venue (custody = its OrgSharePosition from prior passport
@@ -702,7 +704,7 @@ async def accept_federated_order(
         try:
             placed = await svc.place_order(
                 db, agent_did, listing_ref, "sell", "limit", qty, price=price,
-                client_order_id=f"psell:{peer_spiffe.split('/')[-1][:20]}:{uuid.uuid4().hex[:8]}",
+                client_order_id=f"psell:{peer_spiffe.split('/')[-1][:20]}:{ref or uuid.uuid4().hex[:8]}",
             )
         except svc.ExchangeError as e:
             raise PassportError(e.status_code, e.detail)
@@ -737,23 +739,44 @@ async def accept_federated_order(
     if escrow > svc.MAX_ORDER_NOTIONAL:
         raise PassportError(422, f"max notional {svc.MAX_ORDER_NOTIONAL}")
 
-    order = ExchangeOrder(
-        listing_id=listing.id,
-        agent_did=agent_did,
-        side="buy",
-        order_type="limit",
-        price=price,
-        qty=qty,
-        remaining=qty,
-        escrow_amount=escrow,
-        status="funding",
-        client_order_id=f"passport:{peer_spiffe.split('/')[-1][:20]}:{uuid.uuid4().hex[:8]}",
-        payer_did=payer_did,
-    )
-    db.add(order)
-    await db.commit()
-    await db.refresh(order)
-    logger.info("[AGORA-passport] federated order %s accepted from %s via %s", order.id, agent_did, peer_spiffe)
+    client_order_id = f"passport:{peer_spiffe.split('/')[-1][:20]}:{ref or uuid.uuid4().hex[:8]}"
+    order = None
+    if ref:
+        # the home registry relays again where it lost the answer. An order that ended unfunded leaves the reference free; one that
+        # has moved on from 'funding' is refused, so that the home sends nothing a second time. Every life of a reference has its own
+        # row name (the reference and the count of its ended orders): the rows are unique by name (uq_exchange_orders_client_ref)
+        lives = (await db.execute(
+            select(ExchangeOrder).where(
+                ExchangeOrder.listing_id == listing.id, ExchangeOrder.agent_did == agent_did,
+                or_(ExchangeOrder.client_order_id == client_order_id,
+                    ExchangeOrder.client_order_id.startswith(f"{client_order_id}~", autoescape=True)),
+            )
+        )).scalars().all()
+        order = next((o for o in lives if o.status not in ("cancelled", "expired", "rejected")), None)
+        if order is None and lives:
+            client_order_id = f"{client_order_id}~{len(lives)}"
+    if order is not None:
+        if order.status != "funding":
+            raise PassportError(409, f"this order was placed before (order {order.id}, now {order.status}): send nothing again")
+        escrow, payer_did = svc.q18(order.escrow_amount), order.payer_did
+    else:
+        order = ExchangeOrder(
+            listing_id=listing.id,
+            agent_did=agent_did,
+            side="buy",
+            order_type="limit",
+            price=price,
+            qty=qty,
+            remaining=qty,
+            escrow_amount=escrow,
+            status="funding",
+            client_order_id=client_order_id,
+            payer_did=payer_did,
+        )
+        db.add(order)
+        await db.commit()
+        await db.refresh(order)
+        logger.info("[AGORA-passport] federated order %s accepted from %s via %s", order.id, agent_did, peer_spiffe)
 
     # §2026-06-15 COLD-START FIX: return the (frame-specific, lazily-created V0102)
     # gateway card so the HOME/buyer can cache it BEFORE its cross-frame funding
@@ -1612,10 +1635,19 @@ async def _cancel_unfunded(db: AsyncSession, o: Any, reason: str) -> bool:
     return True
 
 
-def send_definitely_refused(status_code: int) -> bool:
-    """An HTTP answer of the buyer's own registry that says the funding send was not made: a 4xx (a 408 may hide a send that went on, and a
-    5xx or no answer at all can too: those orders are left to the venue's own expiry, and what arrives late is booked back)."""
-    return 400 <= int(status_code) < 500 and int(status_code) != 408
+def send_definitely_refused(response: Any) -> bool:
+    """92-UK2: the answer of the buyer's own /teg/send, read for one question: is it proven that the funding send moved nothing? The status
+    alone does not say it (a 409 is also answered when the units have left), so the reading made for this answer is asked
+    (services/payout_outcome.classify), with the refusals a route gives before anything moves (401, 403, 429). Anything else, a 408 among them, is not proven:
+    the order stays open at the venue and what arrives late is booked back."""
+    from . import payout_outcome as po
+    code = int(getattr(response, "status_code", 0) or 0)
+    if code == 408:
+        return False
+    if po.classify(response, None).kind in (po.RETRY, po.SENDER_REFUSED):
+        return True
+    text = str(getattr(response, "text", "") or "")
+    return not po.says_moved(text) and (po.NOT_SENT in text.lower() or code in (401, 403, 429))
 
 
 async def tell_venue_send_refused(db: AsyncSession, venue_registry: str, order_id: str, agent_did: str, status_code: int,

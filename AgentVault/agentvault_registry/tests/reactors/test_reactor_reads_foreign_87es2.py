@@ -44,6 +44,9 @@ TABLE: List[Tuple[str, bool, str, str, str]] = [
     ('CrossFrameRefundedReactor', True, 'background_tasks/reactor_cross_frame_refunded.py',
      'if target_frame != local_frame:',
      'reverses a credit made here when the sending peer refunded the transfer'),
+    ('FxArrivalsReactor', True, 'background_tasks/reactor_fx_arrivals.py',
+     'sender = event_data.get("_foreign_frame_id")',
+     'files who paid a payment that arrived here through the exchange; only the paying network says it, so only the copy is read'),
     ('FxSwapSettledTrustReactor', True, 'background_tasks/reactor_peer_trust_observed.py',
      'foreign_from = d.get("_foreign_frame_id")',
      "a settlement with a peer, as the peer's store holds it, is one observation of that peer's trust"),
@@ -334,7 +337,7 @@ def test_the_table_lists_every_reactor():
     gone = sorted(set(in_table) - in_code)
     assert not missing, f"reactors with no row in TABLE (read each one, then add its row): {missing}"
     assert not gone, f"rows of reactors that are no longer in the package: {gone}"
-    assert len(in_code) == len(TABLE) == 63
+    assert len(in_code) == len(TABLE) == 64
 
 
 def test_every_row_has_a_reason_and_a_file_that_exists():

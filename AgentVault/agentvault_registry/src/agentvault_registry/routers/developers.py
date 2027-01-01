@@ -229,7 +229,8 @@ async def create_new_api_key(
 ):
     """
     Generates a new programmatic API key (prefixed with 'avreg_') associated
-    with the authenticated developer. The plain text key is returned ONLY once.
+    with the authenticated developer. The plain text key is returned ONLY once. A key made with an API key ends no later
+    than that key does.
     """
     logger.info(f"Request to create new API key for developer ID: {current_developer.id}")
     # §POCKETPAIR (2026-10-15): this rail mints a '*' key that never expires, and it asked no scope at all, so ANY
@@ -247,13 +248,16 @@ async def create_new_api_key(
     prefix = plain_key.split("_")[0] + "_"
 
     _dev_id = current_developer.id   # §MCPTEST30 (V0526): read before the save; a failed save expires the row
+    made_by, ends = security.end_of_a_new_key(None)
     db_api_key = await developer_crud.create_api_key(
         db=db,
         developer_id=_dev_id,
         prefix=prefix,
         hashed_key=hashed_key,
         description=description,
-        key_sha256=security.api_key_lookup_hash(plain_key)
+        key_sha256=security.api_key_lookup_hash(plain_key),
+        expires_at=ends,
+        made_by_key_id=made_by,
     )
 
     if not db_api_key:
@@ -297,6 +301,7 @@ async def list_api_keys(
 )
 async def delete_api_key(
     key_id: int = Path(..., description="The integer ID of the API key to deactivate."),
+    also_made: bool = Query(False, description="Also deactivate every key this one made, and the keys those made."),
     db: AsyncSession = Depends(get_db),
     current_developer: models.Developer = Depends(security.get_current_developer)
 ):
@@ -324,6 +329,11 @@ async def delete_api_key(
     except Exception:  # noqa: BLE001 - the key is revoked already; the device rows are a follow-up, logged
         await db.rollback()
         logger.warning(f"[POCKETPAIR] key {key_id} revoked, its paired devices not disabled", exc_info=True)
+    if also_made:
+        from agentvault_registry.services.device_key_link import disable_devices_for_key
+        for other in await developer_crud.revoke_keys_made_by(db, current_developer.id, key_id):
+            await disable_devices_for_key(db, current_developer.id, other)
+        await db.commit()
     # Return No Content on success
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 # --- END ADDED ---
@@ -2316,29 +2326,51 @@ async def redrive_reward(
     from agentvault_registry.services.admin_audit import log_admin_action
     from agentvault_registry.teg_client import TEGClientError
 
-    try:
-        res = await fund_reward_via_waterfall(
-            db,
-            target_agent_did=row["agent_did"],
-            amount=amount,
-            reason="staking_reward",
-            reference_id=row["distribution_id"],
-            idempotency_key=key,           # ← the ORIGINAL key. Never a new one.
-        )
-    except TEGClientError as e:
+    from agentvault_registry.services.payout_outcome import never_sent
+
+    # V0692 92-CN: an answer that does not say whether the units moved is asked for once more under the same key, and is
+    # said to be not known: a key is forgotten after a day, so a repeat is not advised
+    res, refused, unknown = None, None, False
+    for _ in (1, 2):
+        try:
+            res = await fund_reward_via_waterfall(
+                db,
+                target_agent_did=row["agent_did"],
+                amount=amount,
+                reason="staking_reward",
+                reference_id=row["distribution_id"],
+                idempotency_key=key,           # ← the ORIGINAL key. Never a new one.
+            )
+            break
+        except TEGClientError as e:
+            refused = e
+            code = getattr(e, "teg_status_code", None)
+            if code is not None:
+                unknown = code >= 500 or code == 409
+            elif not never_sent(e.__context__ or e):
+                unknown = True
+            if not unknown:
+                break
+    if res is None:
         # ⚠ `log_admin_action` takes `actor_id`, NOT `developer_id`, and takes no `request`.
         # Inside a try/except the wrong signature makes the audit SILENTLY never write while
         # the money path still runs (§COCKPITA).
         await log_admin_action(
             db, action="cockpit.reward.redrive", actor_id=str(dev_id),
             target_type="staking_reward_record", target_id=str(row["id"]),
-            outcome="failure", severity="warning", error_message=str(e)[:400],
-            details={"agent_did": row["agent_did"], "amount": str(amount), "key": key},
+            outcome="failure", severity="warning", error_message=str(refused)[:400],
+            details={"agent_did": row["agent_did"], "amount": str(amount), "key": key, "outcome_unknown": unknown},
         )
         await db.commit()
+        if unknown:
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "Whether this payout was made is not known: the payment service did not confirm it. The record stays "
+                "listed; the agent's history shows whether the units arrived.",
+            )
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
-            f"The payment rail refused and no money moved: {str(e)[:200]}",
+            f"The payment rail refused and no money moved: {str(refused)[:200]}",
         )
 
     moved = str(res.get("funded_amount") or "0")
@@ -2697,14 +2729,26 @@ async def export_my_account(
                    for r in (await db.execute(_select(models.LegalAcceptance).where(models.LegalAcceptance.developer_id == dev.id)
                                               .order_by(models.LegalAcceptance.accepted_at.desc()))).scalars().all()]
 
+    # V0692 92-M2: the account's memory is part of its download, for a signed-in owner: with a key, which an agent may hold, it
+    # would read every lane past its own rights
+    from agentvault_registry.services import memory_store
+    by_key = security.came_by_api_key()
+    memory = None if by_key else await memory_store.export(db, int(dev.id))
+    # V0692 92-SP2: what the agents' sessions reported in the last 24 hours, for the owner signed in as well
+    from agentvault_registry.services import agent_sessions
+    sessions = None if by_key else await agent_sessions.export(db, int(dev.id))
+
     body = {
         "export_version": "1", "exported_at": datetime.utcnow().isoformat() + "Z",
         "registry": os.getenv("REGISTRY_NAME", "") or settings.PROJECT_NAME,
         "profile": profile, "agents": agents, "api_keys": keys, "webhooks": hooks,
         "organization_memberships": memberships, "preferences": prefs, "purchases": purchases,
-        "support_tickets": tickets, "legal_acceptances": acceptances,
+        "support_tickets": tickets, "legal_acceptances": acceptances, "memory": memory,
+        "agent_sessions": sessions,
         "not_included": [
             "hashed passwords, recovery keys, API-key secrets, agent client secrets, TOTP material (never exportable)",
+            *(["the memory of your agents and what their sessions reported: sign in to download them, an API key does not "
+               "get them"] if by_key else []),
             "the append-only ledger (public and pseudonymous; see Privacy § 10)",
         ],
     }

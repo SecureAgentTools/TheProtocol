@@ -115,7 +115,7 @@ SENDERS: Dict[Tuple[str, str], str] = {
     (_R + "teg_integration.py", "_fx_route_origin"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_origin_reserve"): "fx_route",
     (_R + "teg_integration.py", "_fx_route_refund_to_origin"): "fx_route",
-    (_R + "teg_integration.py", "fx_route_sweep"): "fx_route",
+    (_R + "teg_integration.py", "_fx_route_sweep"): "fx_route",
     (_T + "core/cross_teg/client.py", "treasury_fund"): "treasury_fund",
     (_R + "fiat_onramp.py", "_post_operator_callback"): "fiat_routed",
 }

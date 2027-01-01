@@ -192,5 +192,5 @@ def test_a_held_certificate_lists_its_acts_under_their_current_ids(monkeypatch):
 def test_the_launch_purchase_keeps_its_permission_and_idempotency_scope():
     src = (SRC / "routers" / "exchange.py").read_text()
     assert 'require_agent_permission("exchange.ipo")' in src                    # the IRONKEY permission (stored grants, signed caveats)
-    assert 'idempotency_lookup("exchange.ipo"' in src and 'idempotency_store("exchange.ipo"' in src   # a retry across the roll hits
+    assert 'run_once("exchange.ipo"' in src   # a retry across the roll hits (test_idempotency_kept_attempt: the older answer)
     assert '"exchange.launch", subject_ref=l.symbol' in src                     # the regulated act at the approval seam

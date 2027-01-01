@@ -224,6 +224,7 @@ def test_the_refusal_sentence_is_the_old_one_with_every_switch_off_and_names_wha
 
 @pytest.mark.parametrize("act_env", ["TREATY_A2A_MODE"])
 def test_an_act_whose_switch_is_on_but_that_has_no_route_yet_is_not_named_as_something_a_partner_may_call(partners, monkeypatch, act_env):
+    monkeypatch.setitem(ta.ACT_ROUTES, ta.A2A, ())         # 92-CN point 7 gave the act its first route: held here without it
     monkeypatch.setenv(act_env, "on")
     assert ta.scope_sentence() == "the licence reads, the registry card and its picture, and the FX ledger read"
     assert "Guild" not in _refused("GET", "/api/v1/federation/agent-cards").detail

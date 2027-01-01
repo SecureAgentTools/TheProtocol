@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({ route: null as any, auth: null as any, board: null
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   h.route = reactive({ path: '/guild', fullPath: '/guild?view=network', query: {} as Record<string, string>, params: {} })
-  return { useRoute: () => h.route, RouterLink: { template: '<a><slot /></a>', props: ['to'] } }
+  return { useRoute: () => h.route, useRouter: () => ({ replace: (to: any) => { h.route.query = to.query } }), RouterLink: { template: '<a><slot /></a>', props: ['to'] } }
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: vi.fn() }) }))

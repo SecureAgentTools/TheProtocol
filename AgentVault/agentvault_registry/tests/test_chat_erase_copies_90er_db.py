@@ -561,3 +561,36 @@ async def test_a_given_up_line_changed_since_is_not_sent_again_as_it_was(pair, m
             with pytest.raises(cd.DeliveryRefusal) as e:
                 await cd.retry_row(db, row_id, actor_id=1)
             assert (e.value.status, e.value.code) == (409, "line_changed")
+
+
+async def test_the_memory_is_told_on_both_registries_whether_the_author_erased(pair, monkeypatch):
+    """92-M2: only an author's own erasing takes what an account's memory copied from a line, on the host and on a copy."""
+    from agentvault_registry.services import memory_store
+    told = []
+
+    async def _told(db, *, by_author, **kw):
+        told.append(by_author)
+
+    monkeypatch.setattr(memory_store, "line_erased", _told)
+    line = await _say(pair, MAX, f"{WORD} the author's own")
+    await _drain(pair)
+    assert (await _erase(pair, "host", MAX, pair.room, line["id"])).status_code == 200
+    await _drain(pair)
+    assert told == [True, True], told                    # the host, then the copy
+
+    told.clear()
+    other = await _say(pair, MAX, f"{WORD} erased by the room's owner")
+    await _drain(pair)
+    assert (await _erase(pair, "host", LEAD, pair.room, other["id"], reason="insult")).status_code == 200
+    await _drain(pair)
+    assert told == [False, False], told
+
+    told.clear()                                         # asked from the copy, in the member's own name
+    r = await _call(pair, "home", ADA, "POST", f"/api/v1/chat/conversations/{pair.copy}/messages",
+                    json={"kind": "text", "body": f"{WORD} hers", "client_ref": f"ref-{uuid.uuid4().hex}"})
+    assert r.status_code == 201, r.text
+    await _drain(pair)
+    mine = (await _lines(pair.home, pair.copy))[-1]
+    assert (await _erase(pair, "home", ADA, pair.copy, mine.id, reason="personal_data")).status_code == 200
+    await _drain(pair)
+    assert told == [True, True], told

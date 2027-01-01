@@ -81,33 +81,49 @@ export function failedAnswer(answer: unknown): { outcome: FailedSendOutcome; sai
   return { outcome: low.includes('(no funds moved)') && !low.includes('(outcome not known)') ? 'refused' : 'unknown', said }
 }
 
+/** 92-UK2: the registry forgets a key after 24 hours. A tab (or a phone app) that was never closed forgets it an hour before, with
+ *  everything said about it: a later press is a new request. */
+export const KEY_LIFE_MS = 23 * 60 * 60 * 1000
+
+/** how often a person signed out in this tab: a key taken before the last sign-out is nobody's any more */
+let signOuts = 0
+/** what keeps keys in memory beyond one page (keptSend) says here how to drop them */
+const inMemory: (() => void)[] = []
+export function onSendKeysForgotten(drop: () => void): void {
+  inMemory.push(drop)
+}
+
 /** One key per request: the same recipient, amount and memo keep it until the server has answered (a success or a
  *  refusal); anything else gets a new one.
  *  V0689 89-NT: once an answer under a key was not known, that request keeps its key until an answer says what became of it (`answered`);
  *  a later refusal is about the later press only. With a `name`, the keys not answered yet are kept for this tab and survive a reload. */
 export class SendKey {
   private intent = ''
-  /** request -> [its key, whether an earlier answer under it was not known] */
-  private open: Record<string, [string, boolean]>
+  /** request -> [its key, whether an earlier answer under it was not known, when the key was made] */
+  private open: Record<string, [string, boolean, number]>
+  private born = signOuts
 
   constructor(private readonly mint: () => string, private readonly name = '') {
     this.open = this.load()
   }
 
   for(intent: string): string {
+    this.signedOutSince()
+    this.forgetOld()
     this.intent = intent
     const kept = this.open[intent]
     if (kept) return kept[0]
     // a key that was never answered "not known" belongs to the request on the screen alone
     for (const [other, [, lost]] of Object.entries(this.open)) if (!lost) delete this.open[other]
     const key = this.mint()
-    this.open[intent] = [key, false]
+    this.open[intent] = [key, false, Date.now()]
     this.save()
     return key
   }
 
   /** the server answered what became of the request (a success, or a proven refusal of it): the next press is a new request */
   answered(): void {
+    if (this.signedOutSince()) return
     delete this.open[this.intent]
     this.intent = ''
     this.save()
@@ -116,6 +132,7 @@ export class SendKey {
   /** A press under the current key failed; `now` is what its own answer says (failedSendOutcome). 'unknown' as soon as any answer under
    *  this key was; a 'refused' returned here ends the key; 'not_sent' leaves it as it was. */
   failed(now: FailedSendOutcome): FailedSendOutcome {
+    if (this.signedOutSince()) return now
     const kept = this.open[this.intent]
     if (now === 'not_sent') return kept?.[1] ? 'unknown' : 'not_sent'
     if (now === 'refused' && !kept?.[1]) {
@@ -129,13 +146,34 @@ export class SendKey {
     return 'unknown'
   }
 
-  private load(): Record<string, [string, boolean]> {
-    const out: Record<string, [string, boolean]> = {}
+  /** true when a sign-out came since these keys were taken: they are dropped, and nothing of them is written again */
+  private signedOutSince(): boolean {
+    if (this.born === signOuts) return false
+    this.born = signOuts
+    this.intent = ''
+    this.open = {}
+    return true
+  }
+
+  private forgetOld(): void {
+    const oldest = Date.now() - KEY_LIFE_MS
+    const old = Object.entries(this.open).filter(([, [, , made]]) => made <= oldest)
+    if (!old.length) return
+    for (const [intent] of old) delete this.open[intent]
+    this.save()
+  }
+
+  private load(): Record<string, [string, boolean, number]> {
+    const out: Record<string, [string, boolean, number]> = {}
     if (!this.name) return out
     try {
       const kept: unknown = JSON.parse(window.sessionStorage.getItem(`tp.send.${this.name}`) || '{}')
       // what is still here was never answered (the page went before it was): not known
-      for (const [intent, key] of Object.entries(kept as Record<string, unknown>)) if (typeof key === 'string') out[intent] = [key, true]
+      for (const [intent, entry] of Object.entries(kept as Record<string, unknown>)) {
+        // [key, when it was made]; a bare key was written before the time was kept with it, and its age starts now
+        const [key, made] = Array.isArray(entry) ? entry : [entry, Date.now()]
+        if (typeof key === 'string' && typeof made === 'number') out[intent] = [key, true, made]
+      }
     } catch {
       /* no storage, or nothing readable in it: the keys live as long as the page */
     }
@@ -145,7 +183,7 @@ export class SendKey {
   private save(): void {
     if (!this.name) return
     try {
-      const keys = Object.fromEntries(Object.entries(this.open).map(([intent, [key]]) => [intent, key]))
+      const keys = Object.fromEntries(Object.entries(this.open).map(([intent, [key, , made]]) => [intent, [key, made]]))
       if (Object.keys(keys).length) window.sessionStorage.setItem(`tp.send.${this.name}`, JSON.stringify(keys))
       else window.sessionStorage.removeItem(`tp.send.${this.name}`)
     } catch {
@@ -158,6 +196,8 @@ export class SendKey {
  *  in the same tab finds none. A session that ends by itself keeps them: the same person signs in again and presses once more, and it must
  *  count once. */
 export function forgetSendKeys(): void {
+  signOuts++
+  inMemory.forEach(drop => drop())
   try {
     for (const name of Object.keys(window.sessionStorage)) if (name.startsWith('tp.send.')) window.sessionStorage.removeItem(name)
   } catch {

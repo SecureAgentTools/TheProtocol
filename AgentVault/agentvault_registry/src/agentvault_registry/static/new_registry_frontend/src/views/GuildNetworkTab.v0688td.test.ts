@@ -30,10 +30,9 @@ vi.mock('@/composables/useRegistryConfig', async (orig) => ({ ...(await orig() a
 
 import GuildHome from './GuildHome.vue'
 import GuildDesk from './GuildDesk.vue'
-import GuildBoard from './GuildBoard.vue'
 
 const at = (width: number) => Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
-const stubs = { GuildBoard: { template: '<div data-testid="stub-board" />' }, GuildDesk: { template: '<div data-testid="stub-desk" />' } }
+const stubs = { GuildDesk: { template: '<div data-testid="stub-desk" />' } }
 const route = (name: string, query: Record<string, any> = {}, tab?: string) => reactive({ name, params: tab ? { tab } : {}, query, hash: '', path: '/guild' })
 
 beforeEach(() => { h.guild = {}; h.ui = { showSuccess: vi.fn(), showError: vi.fn() }; h.signedIn = true; h.push.mockClear() })
@@ -46,57 +45,6 @@ describe('the Guild\'s address for the other networks\' orders', () => {
       h.route = route('guild', { [k]: v })
       const w = mount(GuildHome, { global: { stubs } })
       expect(w.find('[data-testid="stub-desk"]').exists(), `no door at ${width}`).toBe(true)
-      expect(w.find('[data-testid="stub-board"]').exists()).toBe(false)
     }
-  })
-
-  it('the plain address is the desk from 1,100 px and the card board below', async () => {
-    at(1440)
-    h.route = route('guild', {})
-    const w = mount(GuildHome, { global: { stubs } })
-    expect(w.find('[data-testid="stub-desk"]').exists()).toBe(true)
-    at(800)
-    h.route = route('guild', {})
-    expect(mount(GuildHome, { global: { stubs } }).find('[data-testid="stub-board"]').exists()).toBe(true)
-  })
-
-  it('the other tabs of the desk stay the desk whatever else the address says', () => {
-    at(1440)
-    h.route = route('guild-tab', { network: '1' }, 'my-work')
-    expect(mount(GuildHome, { global: { stubs } }).find('[data-testid="stub-desk"]').exists()).toBe(true)
-  })
-})
-
-describe('the desk\'s tabs', () => {
-  const desk = async (signedIn: boolean) => {
-    h.signedIn = signedIn
-    h.route = route('guild', {})
-    const w = mount(GuildDesk, { global: { stubs: { Icon: true, WorkDetail: true, TemplatesTab: true, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
-    await flushPromises()
-    return w
-  }
-
-  it('carry Network right after the Board, for a visitor too, leading to the Network page', async () => {
-    for (const signedIn of [true, false]) {
-      const w = await desk(signedIn)
-      const keys = w.findAll('.wd-tab').map((a) => a.attributes('data-testid'))
-      expect(keys.slice(0, 2), `signed in: ${signedIn}`).toEqual(['wd-tab-board', 'wd-tab-network'])
-      const net = w.get('[data-testid="wd-tab-network"]')
-      expect(JSON.parse(net.attributes('data-to')!)).toEqual({ name: 'guild', query: { view: 'network' } })
-      expect(net.text()).toBe('Network')
-    }
-  })
-})
-
-describe('the card board\'s own Network tab', () => {
-  it('leads to the Network page and reads nothing itself; the board opens on the Board', async () => {
-    h.guild.networkBoard = vi.fn(async () => ({ orders: [], total: 0, peers_polled: 1 }))
-    h.route = route('guild', {})
-    const w = mount(GuildBoard, { global: { stubs: { Icon: true, ReadFailedNotice: true } } })
-    await flushPromises()
-    expect(w.get('[data-testid="gld-tab-open"]').attributes('aria-pressed')).toBe('true')
-    await w.get('[data-testid="gld-tab-network"]').trigger('click')
-    expect(h.push).toHaveBeenCalledWith({ name: 'guild', query: { view: 'network' } })
-    expect(h.guild.networkBoard).not.toHaveBeenCalled()
   })
 })

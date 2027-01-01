@@ -487,7 +487,7 @@ People and programs reach the registry with four kinds of credential:
 - `mcp:tools`: the MCP tools; on the REST API the key reaches only what those tools call for it.
 - `mcp:admin`: the administrators' MCP tools as well, where its person is an administrator; it too reaches the REST API only through the MCP tools.
 - `pocket:device`: a paired phone's own scope, made by the pairing; it reaches the phone's push registration (`POST /api/v1/devices/register`).
-- `keys:manage`: the API key routes (`POST` and `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{key_id}`); a key it makes holds no scope it does not hold itself.
+- `keys:manage`: the API key routes (`POST` and `GET /api/v1/auth/api-keys`, `DELETE /api/v1/auth/api-keys/{key_id}`); a key it makes holds no scope it does not hold itself and ends no later than it does ([chapter 09](/docs/09)).
 
 A key is made with these scopes only: any other is refused with `422`, and the answer names the list. A key without `*` is narrow: it reaches a REST route through the MCP tools when it holds `mcp:tools` or `mcp:admin` (each call the registry's MCP server makes for it carries a proof that only the registry can produce), or directly where one of its scopes names the route; any other route answers `403`, and only a key with an MCP scope is accepted on the MCP endpoints. A key without `*` reaches admin routes only when it holds `mcp:admin`, even if its developer is an admin. A key that holds a scope off the list, or whose scopes cannot be read on a request, reaches nothing. A key may create another key only when it holds `*` or `keys:manage`, and never a key with scopes it does not hold itself.
 

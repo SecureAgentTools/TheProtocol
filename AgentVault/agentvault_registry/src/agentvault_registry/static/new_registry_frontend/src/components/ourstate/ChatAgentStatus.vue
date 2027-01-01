@@ -7,9 +7,10 @@
 -->
 <template>
   <section v-if="shown" class="csb" data-testid="ost-agent-status">
-    <p v-if="!rows.length" class="csb-muted" data-testid="ost-agent-status-empty">{{ t('ourstate.thread.agentStatusEmpty', "No report yet: the room's desk has not reported its sessions.") }}</p>
+    <p v-if="rows.length && !shownRows.length" class="csb-muted" data-testid="ost-agent-status-above">{{ t('ourstate.thread.agentStatusAbove', 'All of them stand under Sessions.') }}</p>
+    <p v-else-if="!rows.length" class="csb-muted" data-testid="ost-agent-status-empty">{{ t('ourstate.thread.agentStatusEmpty', "No report yet: the room's desk has not reported its sessions.") }}</p>
     <ul v-else class="csb-list">
-      <li v-for="r in rows" :key="r.key" class="csb-row" :data-testid="`ost-agent-${r.key}`">
+      <li v-for="r in shownRows" :key="r.key" class="csb-row" :data-testid="`ost-agent-${r.key}`">
         <span class="csb-name">{{ r.name }}</span>
         <span class="csb-state" :data-state="r.state">{{ stateWord(r.state) }}</span>
         <span class="csb-heard" :data-heard="r.listening" :data-testid="`ost-heard-${r.key}`">{{ heardWord(r.listening) }}</span>
@@ -25,15 +26,24 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from '@/composables/useI18n'
 import { chatApi } from '@/services/api/chat'
 import { agoWord, cleanSessions, secondsSince, type Listening, type SeatWakeRules, type SessionRow } from '@/services/chat/agentStatus'
 
-const props = defineProps<{ token: string; conversationId: string }>()
+const props = withDefaults(defineProps<{
+  token: string
+  conversationId: string
+  /** V0692 92-SP3: agents that stand in the Sessions section of the same side are not listed twice */
+  leaveOut?: string[]
+}>(), { leaveOut: () => [] })
 const { t, tp } = useI18n()
 const POLL_MS = 60_000
 const rows = ref<SessionRow[]>([])
+const shownRows = computed(() => {
+  const out = new Set(props.leaveOut.map((d) => `agt:${d.toLowerCase()}`))
+  return rows.value.filter((r) => !out.has(r.key.toLowerCase()))
+})
 const shown = ref(false)                  // false until the registry has answered this viewer (a refusal keeps it false)
 let timer: ReturnType<typeof setInterval> | null = null
 let seq = 0

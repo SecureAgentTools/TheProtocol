@@ -332,6 +332,18 @@ async def test_a_kind_that_cannot_be_read_is_named_and_counted_out(w, monkeypatc
     assert got["number"] is None and got["items"] == [] and len(got["not_read"]) == len(svc.KINDS)
 
 
+async def test_where_a_vote_is_a_members_a_ballot_is_offered_only_to_a_member(w, monkeypatch):
+    """The vote route answers 403 not_a_member there, so the list offers no ballot a press would be refused for."""
+    from agentvault_registry.services import membership
+    monkeypatch.setenv("GOVERNANCE_WEIGHT_MODE", "member")
+    got = await w.read(MEMBER)                       # nobody of this world holds a bond: the real rule says no
+    assert got["not_read"] == [] and not _ids(got), got
+    async def a_member(db, developer_id, now=None):
+        return 100
+    monkeypatch.setattr(membership, "weight_points_for", a_member)
+    assert set(_ids(await w.read(MEMBER))) == {"vote:1", "code_vote:2"}
+
+
 async def test_a_switched_off_part_of_the_registry_is_nothing_to_read(w, monkeypatch):
     monkeypatch.setenv("GUILD_ENABLED", "false")
     got = await w.read(ME)

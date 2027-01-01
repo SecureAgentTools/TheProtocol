@@ -13,9 +13,19 @@
       </template>
 
       <form v-else novalidate @submit.prevent="submit">
-        <div class="pe-bid-host"><Icon name="mdi:shield-lock" /> {{ t('pocket.earn.escrowNote', 'The bounty is escrowed from your agent when you post — returned in full if you cancel while the order is still open.') }}</div>
+        <!-- 92-FN: the same choice as on the desk's page: the acting agent, or an organization this person owns or administers -->
+        <template v-if="firms.length">
+          <label class="pe-lab" for="pe-post-as">{{ t('guildPost.postedBy', 'Posted by') }}</label>
+          <select id="pe-post-as" v-model="form.as" class="pe-in" data-testid="pe-post-as">
+            <option value="agent">{{ String(auth?.activeAgent?.name || '') || t('guildPost.yourAgent', 'your agent') }}</option>
+            <option v-for="f in firms" :key="f.id" :value="f.id">{{ f.name }}</option>
+          </select>
+        </template>
+        <div class="pe-bid-host"><Icon name="mdi:shield-lock" /> {{ firm
+          ? t('pocket.earn.escrowNoteOrg', 'The bounty is escrowed from the organization\'s treasury when you post, and returned in full if you cancel while the order is still open.')
+          : t('pocket.earn.escrowNote', 'The bounty is escrowed from your agent when you post, and returned in full if you cancel while the order is still open.') }}</div>
         <!-- §FOREIGNACT — posting escrows real money FROM the acting agent, on the acting agent's registry, in that registry's currency. -->
-        <ActingContextNotice strong />
+        <ActingContextNotice v-if="!firm" strong />
 
         <label class="pe-lab" for="pe-post-title">{{ t('guildPost.field.title', 'Title') }}</label>
         <input id="pe-post-title" v-model="form.title" class="pe-in" maxlength="200" data-testid="pe-post-title" :placeholder="t('pocket.earn.jobTitlePlaceholder', 'What needs doing?')" />
@@ -27,6 +37,7 @@
 
         <label class="pe-lab" for="pe-post-spec">{{ t('guildPost.field.spec', 'The task, and when it is done') }}</label>
         <textarea id="pe-post-spec" v-model="form.spec" class="pe-in pe-ta" rows="5" maxlength="8000" data-testid="pe-post-spec"></textarea>
+        <SkillOffer :title="form.title" :spec="form.spec" :chosen="form.skills" @update:chosen="(v) => (form.skills = v)" />
 
         <label class="pe-lab" for="pe-post-bounty">{{ t('guildPost.field.pays', 'Pays') }}</label>
         <div class="pe-amt-row">
@@ -34,6 +45,10 @@
           <span class="pe-amt-ccy">{{ unit || t('pocket.earn.native', 'native') }}</span>
         </div>
         <p v-if="err === 'bounty'" class="pe-ord-err" role="alert">{{ t('guildPost.err.bounty', 'Say what it pays, more than nothing.') }}</p>
+        <p v-if="firm" class="pe-ord-note" data-testid="pe-post-cap">
+          <template v-if="firm.cap">{{ t('orgWork.capBinds', 'Your procurement limit is') }} <strong>{{ show(firm.cap) }}</strong> {{ t('orgWork.capPerTx', 'per transaction. A larger bounty will be refused.') }}</template>
+          <template v-else>{{ t('orgWork.capNone', 'No procurement limit binds you in this organization.') }}</template>
+        </p>
 
         <label class="pe-lab" for="pe-post-due">{{ t('guildPost.field.due', 'Due') }}</label>
         <input id="pe-post-due" type="datetime-local" class="pe-in" :value="dueValue" data-testid="pe-post-due" @input="typeDue" />
@@ -81,15 +96,18 @@ import Icon from '@/components/Icon.vue'
 import ActingContextNotice from '@/components/common/ActingContextNotice.vue'
 import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import AgentFinder from '@/components/guild/AgentFinder.vue'
+import SkillOffer from '@/components/guild/SkillOffer.vue'
 import { useI18n } from '@/composables/useI18n'
 import { usePocketLock } from '@/composables/usePocketLock'
 import { loadRegistryConfig, type RegistryConfig } from '@/composables/useRegistryConfig'
 import { useAuthStore } from '@/stores/auth'
 import { guildApi } from '@/services/api/guild'
+import { apiClient } from '@/services/api/client'
+import { organizationService } from '@/services/api/organizationService'
 import { fmt } from '@/services/cockpit/num'
 import { KINDS } from '@/services/guild/acceptanceView'
 import {
-  EXPECTED, QUICK_DAYS, draftShelf, emptyPost, missing, readRefusal, sending, type Missing, type PostForm, type Refused, type Unanswered,
+  EXPECTED, QUICK_DAYS, draftShelf, emptyPost, missing, procurementCap, readRefusal, sending, type Missing, type PostForm, type Refused, type Unanswered,
 } from '@/services/guild/postTask'
 import { postRefusedWords } from '@/services/guild/postWords'
 
@@ -120,6 +138,8 @@ const now = ref(Date.now())
 const cfg = ref<RegistryConfig>({} as RegistryConfig)
 
 const show = (v: string | number) => fmt(String(v).replace(',', '.'), 8)
+const firms = ref<{ id: string; name: string; cap: string }[]>([])
+const firm = computed(() => firms.value.find((f) => f.id === form.as) || null)
 const testKinds = computed(() => ((cfg.value.guild_acceptance_mode || 'off') !== 'off' ? (cfg.value.guild_acceptance_kinds || []).filter(k => (KINDS as readonly string[]).includes(k)) : []))
 const testWords = computed<Record<string, string>>(() => ({
   attested: t('guildPost.test.attested', 'An independent agent checks the work'),
@@ -142,7 +162,7 @@ const goWords = computed(() => {
   return sum ? tp('guildPost.submit', 'Post, and set {amount} {unit} aside', { amount: show(sum), unit: props.unit }) : t('guildPost.submitPlain', 'Post')
 })
 const refusedSaid = computed(() => postRefusedWords(refused.value,
-  { name: String(auth?.activeAgent?.name || ''), unit: props.unit, bounty: form.bounty, balance: null, show }, t, tp))
+  { name: firm.value?.name || String(auth?.activeAgent?.name || ''), unit: props.unit, bounty: form.bounty, balance: null, show }, t, tp))
 
 /* what was typed stays on this device until it is posted, and so does a post whose answer never came: the same press sends the same post */
 const shelf = draftShelf(window.localStorage, auth?.user?.id ?? '', `pocket.${props.did || 'none'}`)
@@ -158,7 +178,8 @@ async function submit() {
   if (gaps.length) return
   posting.value = true; refused.value = null; stopped.value = ''
   try {
-    if (!await props.ensureAgent()) { stopped.value = props.noAgentReason || t('pocket.earn.authFailed', 'Could not authenticate as your agent.'); return }
+    const by = firm.value   // an organization posts with the person's own sign-in, the agent with its token
+    if (!by && !await props.ensureAgent()) { stopped.value = props.noAgentReason || t('pocket.earn.authFailed', 'Could not authenticate as your agent.'); return }
     // posting sets units aside: the fingerprint, where it is armed
     if (lock.enabled.value && !(await lock.verify().catch(() => false))) {
       stopped.value = t('pocket.earn.bioFailedEscrow', 'Biometric confirmation failed — nothing was escrowed.'); return
@@ -167,7 +188,9 @@ async function submit() {
     unanswered.value = send
     keep()      // kept before it leaves: an answer that never comes finds its key again, also after a reload
     try {
-      await guildApi.post(send.body as any, send.key, { expectedStatuses: EXPECTED, quietNoAnswer: true })
+      const how = { expectedStatuses: EXPECTED, quietNoAnswer: true }
+      if (by) await apiClient.post(`/organizations/${encodeURIComponent(by.id)}/work-orders`, send.body, { ...how, headers: { 'Idempotency-Key': send.key } })
+      else await guildApi.post(send.body as any, send.key, how)
     } catch (e) {
       refused.value = readRefusal(e)
       if (refused.value.state === 'unknown') unanswered.value = { ...send, lost: true }
@@ -195,6 +218,10 @@ onMounted(async () => {
     const d = shelf.read()
     if (d) { Object.assign(form, d.form); unanswered.value = d.unanswered }
   }
+  const orgs: any[] = await organizationService.listOrganizations().catch(() => [])
+  firms.value = (orgs || []).filter((o) => (o.my_role === 'owner' || o.my_role === 'admin') && o.is_active !== false)
+    .map((o) => ({ id: String(o.id), name: String(o.name), cap: procurementCap(o.settings, auth?.user?.id) }))
+  if (form.as !== 'agent' && !firm.value) form.as = 'agent'
   ready.value = true
   cfg.value = await loadRegistryConfig().catch(() => ({} as RegistryConfig))
 })

@@ -123,6 +123,10 @@ export interface RegistryConfig {
   /** V0674 74-RF1 — this registry is a regulator frame (REGULATOR_ROLE_ENABLED): the navigation lists its Regulator page only where this is not false; absent (an older
    *  registry) keeps it, as the console asked before. */
   regulator_role_enabled?: boolean
+  /** V0692 92-M2 — a memory for agents (MEMORY_MODE): 'on' or 'off'. Absent (an older registry) reads as off. */
+  memory_mode?: string
+  /** V0692 92-M4 — set here from `memory_mode`: no Memory entry and no pages where it is not true. */
+  memory_enabled?: boolean
   /** V0674 74-RF1b — the genesis THIS registry's licence verifier is configured with (FEDERATION_GENESIS_TRUST_DOMAIN, and the pin FEDERATION_GENESIS_CERT_HASH when set): the anchor the
    *  Regulator page verifies a regulator's licence to, one the regulator does not supply. Null or absent: it names none, and the licence is "not checked here". */
   federation_genesis_trust_domain?: string | null
@@ -187,6 +191,8 @@ export function loadRegistryConfig(force = false): Promise<RegistryConfig> {
     })
     .then((d: RegistryConfig) => {
       cfg.value = d || {}
+      // the registry says `memory_mode`; the nav and the route guard ask a flag, so it stands beside it
+      if (cfg.value.memory_mode === 'on') cfg.value.memory_enabled = true
       readOk.value = true
       readAt = Date.now()
       loaded.value = true

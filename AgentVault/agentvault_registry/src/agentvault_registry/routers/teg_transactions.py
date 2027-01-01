@@ -8,8 +8,8 @@ Architecture:
   Registry Router → HTTP → Event Store API → PostgreSQL event log
   (Same internal API key used by EventEmitter)
 """
-from typing import Annotated, Dict, Any, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, status, Query, Body, Security, Request
+from typing import Annotated, Awaitable, Callable, Dict, Any, List, Optional
+from fastapi import APIRouter, Depends, Header, HTTPException, Response, status, Query, Body, Security, Request
 from datetime import datetime, timedelta, timezone
 import os
 import logging
@@ -568,12 +568,17 @@ async def _run_batch_transfers(
     current_developer: Developer,
     request: "Request",
     db: AsyncSession,
+    batch_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Shared executor for /batch-transfer and /transactions/batch.
 
     An item is "completed", "failed" (nothing moved, or it was never sent) or "unknown": its answer did not say, so it may have
-    moved. An unknown item carries the transaction id that its answer names, and its error is not cut."""
+    moved. An unknown item carries the transaction id that its answer names, and its error is not cut.
+
+    Under a `batch_key` every item without a key of its own gets one from its place in the batch, so a batch that runs again pays
+    only what was not paid."""
     from fastapi import HTTPException as _HTTPException
+    from ..services.slash_order import move_key
     from sqlalchemy import select as _select
     from ..services.payout_outcome import OUTCOME_UNKNOWN, not_known
     from .teg_integration import transfer_teg_tokens, TEGTransferRequest
@@ -592,7 +597,7 @@ async def _run_batch_transfers(
 
     results: List[Dict[str, Any]] = []
     succeeded = unknown = 0
-    for item in items:
+    for index, item in enumerate(items):
         from_did = (item.get("from") or item.get("sender_agent_id") or "").strip()
         to_did = (item.get("to") or item.get("receiver_agent_id") or "").strip()
         amount = str(item.get("amount") or "").strip()
@@ -628,7 +633,7 @@ async def _run_batch_transfers(
                 db=db,
                 # in-process call: the route's Header(...) default would leak a
                 # FieldInfo object as the idempotency key — pass explicitly.
-                idempotency_key=item.get("idempotency_key"),
+                idempotency_key=item.get("idempotency_key") or (move_key(f"batch-{batch_key}", str(index)) if batch_key else None),
             )
             _resp = resp if isinstance(resp, dict) else getattr(resp, "model_dump", lambda: dict(resp))()
             results.append({**base, "status": "completed",
@@ -655,6 +660,24 @@ async def _run_batch_transfers(
     }
 
 
+async def _batch_once(
+    scope: str,
+    idempotency_key: Optional[str],
+    body: dict,
+    developer: Developer,
+    http_response: Optional[Response],
+    run: Callable[[Optional[str]], Awaitable[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """A batch under its Idempotency-Key. Its items keep keys of their own, so the batch is never held as sent: cut off half way, or
+    answered with an unconfirmed item, a repeat runs again and pays only what was not paid."""
+    from ..services.idempotency.cache import caller_key, developer_caller, run_once
+
+    who = developer_caller(developer.id)
+    batch_key = caller_key(who, idempotency_key) if idempotency_key else None
+    return await run_once(scope, idempotency_key, body, principal=who, response=http_response,
+                          run=lambda _attempt: run(batch_key), answer_not_kept=lambda answer: bool(answer.get("unknown")))
+
+
 @router.post("/batch-transfer", include_in_schema=False)
 async def batch_transfer(
     request: "Request",
@@ -665,17 +688,21 @@ async def batch_transfer(
         ]
     }),
     current_developer: Annotated[Developer, Security(get_current_developer)] = None,
-    db: Annotated[AsyncSession, Depends(get_db)] = None
+    db: Annotated[AsyncSession, Depends(get_db)] = None,
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ) -> Dict[str, Any]:
     """Execute multiple TEG transfers with per-item isolation.
 
     Sequential over the canonical /teg/transfer rail — each leg pays normal
     fees, honors IRONKEY spend limits, and emits TokensTransferred. Every
     'from' agent must belong to the calling developer (admins exempt).
+    With an `Idempotency-Key` header, a repeat of the same batch pays nothing twice.
     """
-    return await _run_batch_transfers(
-        transfers.get("transfers") or [], current_developer, request, db
-    )
+    return await _batch_once(
+        "teg.batch_transfer", idempotency_key, transfers, current_developer, http_response,
+        lambda batch_key: _run_batch_transfers(
+            transfers.get("transfers") or [], current_developer, request, db, batch_key))
 
 
 @router.post("/transactions/batch", include_in_schema=False)
@@ -683,14 +710,24 @@ async def batch_transactions(
     request: "Request",
     batch_data: Dict[str, List[Dict[str, Any]]] = Body(...),
     current_developer: Annotated[Developer, Security(get_current_developer)] = None,
-    db: Annotated[AsyncSession, Depends(get_db)] = None
+    db: Annotated[AsyncSession, Depends(get_db)] = None,
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ) -> Dict[str, Any]:
     """Submit multiple transactions in a batch.
 
     A10 (2026-07-24): transfer-type items run on the canonical /teg/transfer
     rail (see /batch-transfer). Non-transfer types are rejected per-item —
     staking/contract operations have their own fully-wired endpoints.
+    With an `Idempotency-Key` header, a repeat of the same batch pays nothing twice.
     """
+    return await _batch_once(
+        "teg.transactions_batch", idempotency_key, batch_data, current_developer, http_response,
+        lambda batch_key: _batch_of_transactions(request, batch_data, current_developer, db, batch_key))
+
+
+async def _batch_of_transactions(request: "Request", batch_data: Dict[str, List[Dict[str, Any]]], current_developer: Developer,
+                                 db: AsyncSession, batch_key: Optional[str]) -> Dict[str, Any]:
     items = batch_data.get("transactions") or batch_data.get("transfers") or []
     transfer_items: List[Dict[str, Any]] = []
     rejected: List[Dict[str, Any]] = []
@@ -702,7 +739,7 @@ async def batch_transactions(
             rejected.append({"type": t, "status": "failed",
                              "error": f"unsupported batch type '{t}' — use the dedicated "
                                       f"lock and contract endpoints"})
-    result = await _run_batch_transfers(transfer_items, current_developer, request, db) \
+    result = await _run_batch_transfers(transfer_items, current_developer, request, db, batch_key) \
         if transfer_items else {"total": 0, "succeeded": 0, "failed": 0, "unknown": 0, "results": []}
     result["results"].extend(rejected)
     result["total"] += len(rejected)

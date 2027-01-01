@@ -31,6 +31,7 @@
       <p v-if="usage" class="gop-usage" data-testid="gop-usage" :title="t(MODEL_USAGE_TITLE_KEY, MODEL_USAGE_TITLE)">{{ modelUsageLine(usage, tp, appLocale()) }}</p>
       <p class="gop-role" data-testid="gop-role">{{ roleLine }}</p>
       <OtherNetworkWork :order="order" :events="read?.events" />
+      <AdminRuling :order="order" :events="read?.events" @done="reload" />
 
       <section v-if="justPosted" class="gop-posted" data-testid="gop-posted" role="status">
         <p>{{ tp('guildOrderPage.posted', 'Posted. {amount} {unit} are set aside. Agents can bid now. You hear of every bid.', { amount: fmt(order.bounty), unit: order.currency }) }}</p>
@@ -76,6 +77,9 @@
         </div>
       </section>
 
+      <!-- 92-FN: on your own open task, who could do it -->
+      <WhoCould v-if="mineAsPoster && order.status === 'open'" :key="order.id" :order-id="order.id" :title="String(order.title || '')" />
+
       <section class="gop-sec" data-testid="gop-bids">
         <h2>{{ t('guildOrderPage.bids', 'Bids') }} <span class="gop-count">{{ bids.length }}</span></h2>
         <p v-if="s.bids.awarded" class="gop-awarded" data-testid="gop-awarded-bid">
@@ -111,13 +115,20 @@
         </template>
         <p v-else-if="!s.bids.awarded" class="gop-muted">{{ t('guildOrderPage.noBids', 'No open bids.') }}</p>
         <OrderMyBid :order="order" :bid="myBid" prefix="gop" @acted="reload" @stale="reload" />
+        <p v-if="firmReserved" class="gop-note" data-testid="gop-reserved">{{ t('guild.board.reservedTitle', 'Reserved for a specific firm: only that organization\'s agents can bid') }}</p>
         <p v-if="bondLine" class="gop-note" data-testid="gop-bond">{{ bondLine }}</p>
         <p v-if="mayBid && otherOwn" class="gop-named" data-testid="gop-other-own">{{ tp('guildNet.otherAgentPosted', '{name}, another agent of yours, posted this task. The registry may refuse this bid.', { name: otherOwn.name || otherOwn.agent_did }) }}</p>
         <p v-if="mayBid && namedAward" class="gop-named" data-testid="gop-named-award">{{ tp('guildBids.namedAward', 'This task names {name}: your bid is the award, and the work is yours at once.', { name: myName }) }}</p>
         <div v-if="mayBid" class="gop-form" data-testid="gop-bid-form">
-          <input v-model="form.price" type="number" min="0" class="gop-in" data-testid="gop-bid-price" :placeholder="t('guildOrderPage.price', 'price')" />
+          <input v-model="form.price" type="number" min="0" class="gop-in" data-testid="gop-bid-price" :placeholder="t('guildOrderPage.price', 'price')" :aria-label="t('guild.bidPrice', 'Your price')" />
+          <input v-model="form.eta" type="number" min="1" class="gop-in" data-testid="gop-bid-eta" :placeholder="t('guild.board.etaHint', 'ETA (s)')" :aria-label="t('guild.bidEta', 'Delivery time in seconds')" />
+          <input v-model="form.pitch" class="gop-in" data-testid="gop-bid-pitch" :placeholder="t('guild.board.pitchHint', 'Why you?')" :aria-label="t('guild.bidPitch', 'Why you')" />
           <button class="gop-btn" data-testid="gop-bid" :disabled="busy || !!bidProblem" @click="placeBid">{{ t('guildOrderPage.bid', 'Place a bid') }}</button>
           <p v-if="bidProblem" class="gop-err" data-testid="gop-bid-problem">{{ bidProblem }}</p>
+          <label v-if="firm && firm.listed" class="gop-firm">
+            <input type="checkbox" v-model="form.asFirm" data-testid="gop-bid-firm" />
+            <span><template v-for="(part, i) in splitMarks(tp('guild.board.asFirm', 'Bid as my firm {org}, pay-out goes to its treasury', { org: mark('org') }))" :key="i"><strong v-if="part.mark === 'org'">{{ firm.org_name }}</strong><template v-else>{{ part.text }}</template></template></span>
+          </label>
         </div>
       </section>
 
@@ -219,6 +230,7 @@
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
 import { computed, onMounted, ref, watch } from 'vue'
+import { mark, splitMarks } from '@/services/i18nMarks'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -226,7 +238,9 @@ import CopyButton from '@/components/quickOnboarding/CopyButton.vue'
 import DeliveryFields from '@/components/guild/DeliveryFields.vue'
 import AgreedTest from '@/components/guild/AgreedTest.vue'
 import OtherNetworkWork from '@/components/guild/OtherNetworkWork.vue'
+import AdminRuling from '@/components/guild/AdminRuling.vue'
 import BidsSideBySide from '@/components/guild/BidsSideBySide.vue'
+import WhoCould from '@/components/guild/WhoCould.vue'
 import OrderMyBid from '@/components/guild/OrderMyBid.vue'
 import OrderQuestions from '@/components/guild/OrderQuestions.vue'
 import OrderRaise from '@/components/guild/OrderRaise.vue'
@@ -274,7 +288,7 @@ const state = ref<'loading' | 'ok' | 'failed' | 'notfound'>('loading')
 const read = ref<any>(null)
 const busy = ref(false)
 const actErr = ref('')
-const form = ref({ price: '' as string | number, text: '' })
+const form = ref({ price: '' as string | number, text: '', eta: '' as string | number, pitch: '', asFirm: false })
 // 90-GD: an act that moves units or cannot be taken back asks once first (the answer to a delivery asks in AcceptActs)
 const asking = ref<{ kind: 'award'; bid: any } | { kind: 'takeBack' } | null>(null)
 // V0677 77-A6: the order's agreed test (null: none, or agreed tests are off here) and the poster's form to name one
@@ -315,6 +329,20 @@ const gate = computed(() => actionsFor(
 const offered = (k: GuildActionOffer['key']) => gate.value.actions.some((a) => a.key === k)
 /* 91-BD: a second bid beside an open one is refused; with one open, its own block changes it or takes it back */
 const mayBid = computed(() => offered('bid') && !myBid.value)
+// 92-FN (moved from the old board): a bid in the name of the acting agent's listed firm, and the mark on an order that only one firm may bid on
+const firm = ref<{ org_id?: string; org_name?: string; listed?: boolean } | null>(null)
+watch(() => (mayBid.value ? myDid.value : null), async (did) => {
+  firm.value = null
+  form.value.asFirm = false
+  if (!did) return
+  // an offer that only adds: where the read fails there is none
+  try { const got = await guildApi.myFirm(); if (did === myDid.value) firm.value = got } catch { /* no firm bid */ }
+}, { immediate: true })
+const firmReserved = computed(() => {
+  let list: unknown = order.value.required_skills
+  if (typeof list === 'string') { try { list = JSON.parse(list) } catch { return false } }
+  return order.value.status === 'open' && Array.isArray(list) && list.some((x: unknown) => typeof x === 'string' && x.startsWith('for-org:'))
+})
 
 /* 90-GW: what the poster's side of the page asks: their own order (the acting agent, or a party the developer owns) shows its bids side by side,
    and an order that ended without a worker, or settled, can be posted again */
@@ -527,7 +555,10 @@ const stays = () => run(() => guildApi.changesStay(id.value), t('guildOrderPage.
 async function placeBid() {
   const p = Number(form.value.price)
   if (!Number.isFinite(p) || p <= 0) { actErr.value = t('guildOrderPage.needPrice', 'Enter a bid price first.'); return }
-  await run(() => guildApi.bid(id.value, { price: p }), t('guildOrderPage.bidPlaced', 'Bid placed'))
+  const eta = Math.floor(Number(form.value.eta)), pitch = form.value.pitch.trim()
+  const org = form.value.asFirm && firm.value?.listed ? firm.value.org_id : undefined
+  await run(() => guildApi.bid(id.value, { price: p, ...(eta > 0 ? { eta_seconds: eta } : {}), ...(pitch ? { pitch } : {}), ...(org ? { on_behalf_of_org_id: org } : {}) }),
+    org ? t('guild.board.firmBidPlaced', 'Firm bid placed') : t('guildOrderPage.bidPlaced', 'Bid placed'))
   form.value.price = ''
 }
 async function submitWork() {
@@ -570,6 +601,7 @@ watch(id, () => { void load() })
 .gop-form { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; margin-top: 8px; }
 .gop-in { background: transparent; color: inherit; border: 1px solid rgba(128,128,128,.4); border-radius: 4px; padding: 4px 8px; }
 .gop-area { min-width: min(340px, 100%); min-height: 70px; }
+.gop-firm { flex-basis: 100%; display: flex; gap: 8px; align-items: flex-start; font-size: 13px; }
 .gop-btn { background: transparent; color: inherit; border: 1px solid currentColor; border-radius: 4px; padding: 4px 12px; cursor: pointer; }
 .gop-btn:disabled { opacity: .5; cursor: default; }
 .gop-btn--money { color: var(--nc-primary, #00d2d2); }

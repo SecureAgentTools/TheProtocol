@@ -149,7 +149,7 @@ def test_no_tool_sends_a_request_its_route_always_refuses(survey):
 # §MCPTEST30 (V0547): an MCP tool whose route authenticates only a federation PEER (mTLS, the internal secret or a
 # federation licence) or an operator's own licence (V0549: a header the handler checks itself, tests/mcp_handler_headers.py)
 # can never succeed: no MCP caller holds such an identity. 90-TL (V0691): the fifteen that stood here left the list with
-# three more (mcp/tools_left.py, tests/test_mcp_tools_left_90tl.py). A tool at such a route stays only by name here, with
+# three more (tests/test_mcp_tools_left_90tl.py). A tool at such a route stays only by name here, with
 # its reason; the list stays short and may only shrink.
 PEER_ROUTE_ALLOWED: dict = {}
 
@@ -158,7 +158,7 @@ def test_tools_at_peer_routes_only_shrink(survey):
     found = {t for surface in ("admin", "public") for t in survey["surfaces"][surface]["classes"]["PEER_ROUTE"]}
     new = sorted(found - set(PEER_ROUTE_ALLOWED))
     assert not new, ("MCP tools at a route only another registry or an operator's licence can call (no MCP caller can "
-                     f"succeed): take them off the list (mcp/tools_left.py) or name each here with its reason: {new}")
+                     f"succeed): take them off the list or name each here with its reason: {new}")
     gone = sorted(set(PEER_ROUTE_ALLOWED) - found)
     assert not gone, f"these no longer reach a peer-only route: remove them from PEER_ROUTE_ALLOWED: {gone}"
     assert all(isinstance(why, str) and len(why) > 20 for why in PEER_ROUTE_ALLOWED.values()), "each with its reason"

@@ -138,7 +138,8 @@ async def test_control_the_venues_relay_refuses_a_yes(monkeypatch):
     _set(monkeypatch, "yes")
     route = getattr(exr.passport_place_order, "__wrapped__", exr.passport_place_order)   # past the rate limiter
     with pytest.raises(HTTPException) as e:
-        await route(body=SimpleNamespace(), request=None, current_agent=None, db=None)
+        await route(body=exr.PassportOrderRequest(venue_registry="v", listing="l", qty=1, price="1"), request=None,
+                    current_agent=SimpleNamespace(did="did:theprotocol:nobody"), db=None)
     assert e.value.status_code == 503 and "Passport disabled" in str(e.value.detail)
 
 

@@ -29,9 +29,13 @@ Every move keeps delta at 0: the units go agent -> treasury on the existing rail
 receive, fee-free), each under its own Idempotency-Key, so a repeat moves nothing twice; a lost answer is asked once more
 under the same key (D6-441), and a move the TEG did not confirm is never counted. Each move is recorded once on the
 ledger as SlashMoved, an audit record (skip_in_projection: the TEG's own LedgerBalanceChanged counts the units). A
-slash amount is a whole number of units on every path (the peer protocol's, an enforcement action's and an
-administrator's amounts are integers), so every step takes whole units. What no step could cover is the shortfall,
-which the caller records.
+slash amount is a whole number of units on an enforcement action's and an administrator's path, so every step takes
+whole units. A dispute's claim another registry asks for is taken with its parts of a unit where that registry reads them
+(V0692 92-CN, `takes_parts`): the liquid step, the cascade's too, then takes parts; the bond and the locked units stay whole. What no step could
+cover is the shortfall, which the caller records.
+
+V0692 92-CN: what a step asked for and got no answer on may have moved, so it counts against what the slash still takes
+and is not taken again from the next source. The slash's next decision asks for the same move again, under its key.
 """
 from __future__ import annotations
 
@@ -42,9 +46,9 @@ import hashlib
 import logging
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_FLOOR
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 from sqlalchemy import func, select, text
@@ -57,13 +61,14 @@ from ..event_emitter import get_event_emitter
 from ..identifiers import is_kept_account, not_a_kept_account
 from ..models import Agent, Developer
 from ..teg_client import get_teg_client
-from . import slash_steps
+from . import ruling_amount, slash_steps
 
 logger = logging.getLogger(__name__)
 
 OWN_SOURCES = ("bond", "stake", "liquid")
 CASCADE = "cascade"
 CASCADE_MAX_AGENTS = 25
+ASK_AGAIN_WITHIN = timedelta(hours=23)     # the ledger keeps a key for a day (V0692 92-CN)
 SYSTEM_DID_PREFIX = "did:theprotocol:teg_system_"
 ADMIN_FLAGS = ("admin_treasury", "admin_support", "admin_enforcement", "admin_federation", "admin_platform")
 SOURCE_WORDS = {"bond": "bond", "stake": "locks", "liquid": "liquid", CASCADE: "the owner's other agents"}
@@ -146,14 +151,20 @@ def units(value: Any) -> Decimal:
     return d.to_integral_value(rounding=ROUND_FLOOR)
 
 
-def cap(requested: Decimal, step: Dict[str, Any]) -> Decimal:
-    """What a step may take: its `max_percent` of the requested amount, in whole units."""
+def parts(value: Any) -> Decimal:
+    """`value` at the ledger's scale, in plain digits, never below zero: a claim with a part of a unit."""
+    return Decimal(ruling_amount.words(value))
+
+
+def cap(requested: Decimal, step: Dict[str, Any], unit: Callable[[Any], Decimal] = units) -> Decimal:
+    """What a step may take: its `max_percent` of the requested amount, in whole units (`unit`: parts for the liquid
+    step of a claim with a part)."""
     try:
         pct = Decimal(str(step.get("max_percent", 100)))
     except (InvalidOperation, TypeError, ValueError):
         pct = Decimal(100)
     pct = min(max(pct, Decimal(0)), Decimal(100))
-    return units(requested * pct / Decimal(100))
+    return unit(requested * pct / Decimal(100))
 
 
 def lock_break(take: Decimal, locked: Decimal) -> Tuple[Decimal, Decimal, Decimal]:
@@ -216,7 +227,7 @@ async def move_to_treasury(source_did: str, amount: Decimal, *, key: str, reason
     slash and within the escalation's maximum, and refuses it otherwise (423, nothing moved)."""
     from .ledger_unavailable import ledger_refusal
     url = f"{settings.TEG_API_BASE_URL.rstrip('/')}/api/v1/admin/treasury/receive"
-    body = {"source_agent_id": source_did, "amount": str(amount), "reason": reason, "reference_id": reference_id}
+    body = {"source_agent_id": source_did, "amount": format(amount, "f"), "reason": reason, "reference_id": reference_id}
     if escalation_id:
         body["funds_hold_escalation_id"] = escalation_id
         body["funds_hold_slash_ref"] = slash_ref
@@ -360,6 +371,12 @@ class Move:
     unknown: bool = False             # its answer was lost: it may have moved the units
     made_before: bool = False         # V0683 83-FF: an earlier decision of this slash made it (services/slash_steps)
 
+    @property
+    def held(self) -> Decimal:
+        """What the step holds of the slash: what it moved, or, where its answer was lost, what it asked the ledger to
+        move (V0692 92-CN): that may have moved, so no other step takes it again."""
+        return (self.sent or self.asked) if self.unknown and self.moved <= 0 else self.moved
+
     def plan_entry(self) -> Dict[str, Any]:
         entry: Dict[str, Any] = {"source": CASCADE if self.cascade else self.source,
                                  "requested": str(self.asked), "absorbed": str(self.moved)}
@@ -436,6 +453,11 @@ class _Ctx:
     # one purse share it)
     allowances: Dict[str, Decimal] = field(default_factory=dict)
     stopped: Optional[str] = None     # V0683 83-FF
+    takes_parts: bool = False         # V0692 92-CN: the liquid step takes a part of a unit
+
+    def unit(self, source: str) -> Callable[[Any], Decimal]:
+        """What a step of `source` counts in."""
+        return parts if self.takes_parts and source == "liquid" else units
 
     def key(self, did: str, source: str, cascade: bool) -> str:
         if cascade:
@@ -581,7 +603,7 @@ async def one_decision(db, key: str):
 
 async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference_id: str, actor: str,
                 why: str = "", mode: str = "enforce", liquid_key: Optional[str] = None,
-                enforcement_action_id: Any = None, emitter: Any = None) -> Drained:
+                enforcement_action_id: Any = None, emitter: Any = None, takes_parts: bool = False) -> Drained:
     """Drain `amount` from `agent` in this registry's slash order (see the module's text). mode "enforce" moves the
     units; "shadow" reads the same capacities and moves nothing. Never raises for a step: a step that cannot be read or
     is refused takes nothing and says why, and the next step drains.
@@ -589,10 +611,12 @@ async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference
     the slashed agent and no escalation of it for this slash allows anything, the slash takes nothing at all (no bond,
     no locks, no units, no cascade) and `waited` says why; a person escalates the hold for this slash, or the slash runs
     again once the hold ends. With an escalation, the agent's whole take (bond, locks with their penalty, units) stays
-    within what it allows. A held agent of the cascade without an escalation for this slash is passed over."""
+    within what it allows. A held agent of the cascade without an escalation for this slash is passed over.
+    V0692 92-CN, `takes_parts`: a dispute's claimant reads a part of a unit, so the claim is taken as claimed and the
+    liquid step takes what is there, parts included."""
     from . import funds_hold
     order = await load_order(db)
-    requested = units(amount)
+    requested = parts(amount) if takes_parts else units(amount)
     out = Drained(requested=requested, mode=mode, order=order)
     gate = await funds_hold.slash_gate(db, agent.did, ref, "slash")
     if gate is not None and gate.waits:
@@ -605,7 +629,7 @@ async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference
     out.cascade_on = cascade is not None
     ctx = _Ctx(db=db, ref=ref, reason=reason, reference_id=reference_id, why=why or reason, actor=actor, mode=mode,
                slash_of=agent.did, liquid_key=liquid_key, enforcement_action_id=enforcement_action_id,
-               emitter=emitter if emitter is not None else get_event_emitter())
+               emitter=emitter if emitter is not None else get_event_emitter(), takes_parts=takes_parts)
     left = await _drain_agent(ctx, agent, own, requested, requested, out, cascade=False, gate=gate)
     if ctx.stopped:
         out.stopped = ctx.stopped
@@ -613,7 +637,7 @@ async def drain(db, agent: Any, amount: Any, *, ref: str, reason: str, reference
                      ctx.stopped)
         return out
     if cascade is not None and left > 0:
-        budget = min(left, cap(requested, cascade))
+        budget = min(left, cap(requested, cascade, ctx.unit("liquid")))
         try:
             out.cascade_refused, others = await cascade_agents(db, agent)
         except Exception as e:  # noqa: BLE001
@@ -659,10 +683,12 @@ async def _drain_agent(ctx: _Ctx, agent: Any, steps: Sequence[Dict[str, Any]], r
         source = step.get("source")
         key = ctx.key(agent.did, source, cascade)
         allow = _allowed(ctx, gate)
+        unit = ctx.unit(source)
         if ctx.mode == "enforce":
             made = await slash_steps.read(ctx.db, key, slash_ref=ctx.ref, agent_did=agent.did, source=source)
             if made is slash_steps.UNREADABLE or made is slash_steps.FOREIGN:
-                out.moves.append(Move(agent_did=agent.did, source=source, asked=min(budget, cap(requested, step)),
+                out.moves.append(Move(agent_did=agent.did, source=source,
+                                      asked=unit(min(budget, cap(requested, step, unit))),
                                       key=key, cascade=cascade,
                                       note=("this step's record could not be read: it takes nothing"
                                             if made is slash_steps.UNREADABLE else
@@ -674,14 +700,14 @@ async def _drain_agent(ctx: _Ctx, agent: Any, steps: Sequence[Dict[str, Any]], r
                     break           # the decision stopped
                 out.moves.append(move)
                 _spend(ctx, gate, allow, move)
-                budget -= move.moved
+                budget -= move.held
                 balances = None     # read again for the next step
                 if move.moved > 0 and not move.made_before:
                     await _count_and_record(ctx, move, cascade)
                 continue
-        take = min(budget, cap(requested, step))
+        take = unit(min(budget, cap(requested, step, unit)))
         if allow is not None:
-            take = min(take, units(allow))
+            take = min(take, unit(allow))
         if take <= 0:
             continue
         move = Move(agent_did=agent.did, source=source, asked=take, key=key, cascade=cascade)
@@ -707,9 +733,9 @@ async def _drain_agent(ctx: _Ctx, agent: Any, steps: Sequence[Dict[str, Any]], r
             else:
                 await _take_liquid(ctx, agent, move, balances, gate=gate)
                 if balances is not None:
-                    balances = (balances[0] - move.moved, balances[1])
+                    balances = (balances[0] - move.held, balances[1])
         _spend(ctx, gate, allow, move)
-        budget -= move.moved
+        budget -= move.held
         if move.moved > 0 and not move.made_before:
             await _count_and_record(ctx, move, cascade)
     return budget
@@ -724,7 +750,7 @@ def _spend(ctx: _Ctx, gate: Any, allow: Optional[Decimal], move: Move) -> None:
         return
     if move.made_before and move.source != "bond":
         return
-    ctx.allowances[gate.escalation_id] = max(allow - move.moved - move.penalty, Decimal(0))
+    ctx.allowances[gate.escalation_id] = max(allow - move.held - move.penalty, Decimal(0))
 
 
 async def _count_and_record(ctx: _Ctx, move: Move, cascade: bool) -> None:
@@ -746,8 +772,14 @@ async def _made_before(ctx: _Ctx, agent: Any, made: Any, source: str, key: str, 
     locks whose moves to the treasury were not all confirmed asks the TEG again for those, under their own keys
     (services/force_unstake releases nothing again); every other step is counted as it was made. None when the decision
     stopped before asking."""
-    asked = units(made.planned if made.planned is not None else made.amount)
+    unit = ctx.unit(source)
+    asked = unit(made.planned if made.planned is not None else made.amount)
     move = Move(agent_did=agent.did, source=source, asked=asked, key=key, cascade=cascade)
+    if source == "liquid" and not made.done:
+        if not await _still_decides(ctx):
+            return None
+        await _ask_again(ctx, agent, made, move)
+        return move
     if source == "stake" and not made.done:
         if not await _still_decides(ctx):
             return None
@@ -755,9 +787,33 @@ async def _made_before(ctx: _Ctx, agent: Any, made: Any, source: str, key: str, 
         if ctx.stopped:
             return None
         return move
-    move.moved, move.penalty, move.tx_id = units(made.amount), units(made.penalty_moved), made.tx_id
+    move.moved, move.penalty, move.tx_id = unit(made.amount), units(made.penalty_moved), made.tx_id
     move.made_before, move.note = True, MADE_BEFORE
     return move
+
+
+async def _ask_again(ctx: _Ctx, agent: Any, made: Any, move: Move) -> None:
+    """V0692 92-CN: a liquid move whose answer was lost, asked again as it was, under its key: the ledger answers a move
+    it made and makes one it never saw. Only while the ledger still knows the key (under a day): an older one stays not
+    known, and a person reads the ledger."""
+    amount = parts(made.planned or 0)
+    move.sent = move.asked = amount
+    if made.at is not None and datetime.now(timezone.utc) - made.at > ASK_AGAIN_WITHIN:
+        move.note = ("outcome not known: the move was asked more than a day ago and cannot be asked again under its "
+                     "key; read the account's rows on the ledger")
+        move.failed = move.unknown = True
+        return
+    detail = made.detail or {}
+    got = await move_to_treasury(agent.did, amount, key=move.key, reason=detail.get("reason") or ctx.reason,
+                                 reference_id=detail.get("reference_id") or ctx.reference_id,
+                                 escalation_id=detail.get("escalation_id"), slash_ref=detail.get("slash_ref"))
+    if not got.ok:
+        move.note, move.failed, move.unknown = got.error, True, got.unknown
+        if not got.unknown:
+            await slash_steps.settle_apart(ctx.db.bind, move.key)     # refused: nothing was made under the key
+        return
+    move.moved, move.tx_id = amount, got.tx_id
+    await slash_steps.settle_apart(ctx.db.bind, move.key, amount=amount, tx_id=got.tx_id)
 
 
 async def _take_bond(ctx: _Ctx, agent: Any, move: Move) -> None:
@@ -866,11 +922,12 @@ async def _release_locks(ctx: _Ctx, agent: Any, move: Move, required: int, *, ga
 
 async def _take_liquid(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decimal, Decimal], *,
                        gate: Any = None) -> None:
-    give = min(move.asked, units(balances[0]))
+    unit = ctx.unit("liquid")
+    give = min(move.asked, unit(balances[0]))
     keep = Decimal(str(getattr(gate, "keep", 0) or 0))
     if keep > 0:
         # V0683 83-FE: other holds of stated amounts keep those amounts in the liquid balance (the TEG refuses less)
-        give = min(give, units(Decimal(str(balances[0])) - keep))
+        give = min(give, unit(Decimal(str(balances[0])) - keep))
         if give <= 0:
             move.note = (f"the funds holds {', '.join(getattr(gate, 'keep_ids', None) or [])} keep {keep} in the "
                          "account: nothing liquid lies above it")
@@ -883,18 +940,24 @@ async def _take_liquid(ctx: _Ctx, agent: Any, move: Move, balances: Tuple[Decima
         move.moved = give
         return
     esc = getattr(gate, "escalation_id", None)
+    hold_ref = gate.slash_ref if esc else None
+    give = parts(give)         # the digits the move is sent in, so a repeat of it has the same body
     got = await move_to_treasury(agent.did, give, key=move.key, reason=ctx.reason, reference_id=ctx.reference_id,
-                                 escalation_id=esc, slash_ref=gate.slash_ref if esc else None)
+                                 escalation_id=esc, slash_ref=hold_ref)
+    detail = {"slash_of": ctx.slash_of, "reason": ctx.reason, "reference_id": ctx.reference_id, "escalation_id": esc,
+              "slash_ref": hold_ref}
     if not got.ok:
         move.note, move.failed, move.unknown = got.error, True, got.unknown
+        if got.unknown and slash_steps.kept(ctx.db):
+            # V0692 92-CN: asked and not answered: the next decision asks for exactly this again
+            await slash_steps.record_apart(ctx.db.bind, move.key, ctx.ref, agent.did, "liquid", amount=0,
+                                           planned=give, done=False, detail=detail)
         return
     move.moved, move.tx_id = give, got.tx_id
     if slash_steps.kept(ctx.db):
         # V0683 83-FF: on a connection of its own: a decision that stops or waits later rolls its own transaction back
         await slash_steps.record_apart(ctx.db.bind, move.key, ctx.ref, agent.did, "liquid", amount=give,
-                                       planned=move.asked, done=True, tx_id=got.tx_id,
-                                       detail={"slash_of": ctx.slash_of, "reason": ctx.reason,
-                                               "reference_id": ctx.reference_id, "escalation_id": esc})
+                                       planned=give, done=True, tx_id=got.tx_id, detail=detail)
     try:
         if got.new_source_balance is not None:
             agent.liquid_balance = got.new_source_balance

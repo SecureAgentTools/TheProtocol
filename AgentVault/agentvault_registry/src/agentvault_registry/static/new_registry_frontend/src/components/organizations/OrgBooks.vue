@@ -11,7 +11,7 @@ import Icon from '@/components/Icon.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useI18n } from '@/composables/useI18n'
 import { apiClient } from '@/services/api/client'
-import { fromWords, noteWords, type NoteWords } from '@/utils/arrivalWords'
+import { exchangeWords, fromWords, noteWords, type NoteWords } from '@/utils/arrivalWords'
 
 const { t } = useI18n()
 /** `moved` counts the acts on the page that may have moved units (91-IN): the statement is read again after each */
@@ -134,8 +134,9 @@ onMounted(load)
             <!-- 90-GD: the card's name; a DID only where no card names it, whole in the title -->
             <td class="ob-cp" :class="{ 'ob-cp--named': r.counterparty_name }" :title="r.counterparty || ''">
               <template v-if="r.kind === 'payment.arrived'">
-                <span>{{ r.counterparty_name || (r.counterparty ? shortId(r.counterparty) : t('arrival.payerUnnamed')) }}</span>
-                <span class="ob-from">{{ fromWords(r.registry, t) }}</span>
+                <span>{{ r.counterparty_name || (r.counterparty ? shortId(r.counterparty) : t(r.via === 'exchange' ? 'arrival.throughExchange' : 'arrival.payerUnnamed')) }}</span>
+                <span v-if="r.registry || r.via !== 'exchange'" class="ob-from">{{ fromWords(r.registry, t) }}</span>
+                <span v-if="exchangeWords({ ...r, payer: r.counterparty }, t)" class="ob-from">{{ exchangeWords({ ...r, payer: r.counterparty }, t) }}</span>
               </template>
               <template v-else>{{ r.counterparty_name || (r.counterparty ? shortId(r.counterparty) : '—') }}</template>
             </td>

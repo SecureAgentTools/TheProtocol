@@ -345,7 +345,7 @@ def _readers():
                                               exchange_passport, federation_ballot, membership, owner_freeze,
                                               physical_presence, physical_weights, regulator_role,
                                               regulatory_certificates, speech_pack, treaty_acts)
-    from agentvault_registry.services import limit_tests
+    from agentvault_registry.services import limit_tests, memory_store
     from agentvault_registry.services.registry_card_posture import regulation_fields
     from agentvault_registry.core import compute_mode, landing_page, machine_proxy_mode, mtls_auth, physical_mode, regulator_writes
     from agentvault_registry.core.slash_attestation_mode import slash_attestation_mode
@@ -359,6 +359,7 @@ def _readers():
         "VOICE_INPUT_MODE": speech_pack.mode,
         "AUDIT_GRANTS_MODE": audit_grants.mode,
         "LIMIT_TESTS_MODE": limit_tests.on,                                   # V0691 91-GL
+        "MEMORY_MODE": memory_store.offered,                                  # V0692 92-M2
         "OPA_ENABLED": opa_client.opa_enabled,
         "OPA_ENFORCE": opa_shadow.opa_enforce,
         "READONLY_MODE": readonly_mode._flag,

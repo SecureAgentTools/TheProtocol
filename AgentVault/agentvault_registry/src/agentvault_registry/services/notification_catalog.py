@@ -308,6 +308,9 @@ CATALOG: Tuple[NotificationType, ...] = (
        default_enabled={"push_desktop": True, "push_mobile": True}),
     _t("guild.bid_received", "marketplace", "info",
        default_enabled={"push_desktop": True}, coalesce_window_s=300),
+    # V0692 92-FN: sent only for an agent whose owner switched it on; five a day and agent, then one line in the evening
+    _t("guild.fits_you", "marketplace", "info",
+       default_enabled={"inapp": True, "push_desktop": True}),
     _t("guild.work_submitted", "marketplace", "info",
        default_enabled={"push_desktop": True}),
     # V0652 (af): an order you bid on or were awarded is cancelled (with its reason); your bid lost to another; an

@@ -994,6 +994,7 @@ import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { useRouter } from 'vue-router'
 import { useUIStore } from '@/stores/ui'
 import { useI18n } from '@/composables/useI18n'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 
 const { t, tp } = useI18n()
 import { usePolledData } from '@/composables/usePolledData'
@@ -1311,12 +1312,13 @@ async function executeReceive() {
   }
   receiveBusy.value = true
   try {
-    const res = await feeCollectorAdminService.receive({
+    const back = {
       source_agent_did: receiveForm.value.sourceDid,
       amount: receiveForm.value.amount,
       reason: receiveForm.value.reason,
       ...(receiveForm.value.referenceId ? { reference_id: receiveForm.value.referenceId } : {}),
-    })
+    }
+    const res = await keptSend('treasury.receive', JSON.stringify(back), k => feeCollectorAdminService.receive(back, k))
     uiStore.showSuccess?.(
       'Returned to treasury',
       `${receiveForm.value.amount} ${frameCurrency.value} ← ${shortDid(receiveForm.value.sourceDid)}${res?.transaction_id ? ` · tx ${String(res.transaction_id).slice(0, 8)}` : ''}`,
@@ -1328,9 +1330,9 @@ async function executeReceive() {
     // failure never invites a spam-click.
     const status = e?.response?.status
     const detail = e?.response?.data?.detail || e?.message || 'Return failed'
-    receiveError.value = status === 401
+    receiveError.value = keptFailureText(e, t) ?? (status === 401
       ? '401 Unauthorized — session may have expired or the JWT lacks admin_treasury. Refresh the page (do NOT retry the same click).'
-      : `HTTP ${status || '?'}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`
+      : `HTTP ${status || '?'}: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}`)
   } finally {
     receiveBusy.value = false
   }
@@ -1361,11 +1363,8 @@ async function executeMint() {
   }
   mintBusy.value = true
   try {
-    const result = await feeCollectorAdminService.mint({
-      target_agent_did: mintForm.value.targetDid,
-      amount: mintForm.value.amount,
-      reason: mintForm.value.reason,
-    })
+    const issue = { target_agent_did: mintForm.value.targetDid, amount: mintForm.value.amount, reason: mintForm.value.reason }
+    const result = await keptSend('treasury.mint', JSON.stringify(issue), k => feeCollectorAdminService.mint(issue, k))
     uiStore.showSuccess?.(
       'Issuance complete',
       `${mintForm.value.amount} ${frameCurrency.value} → ${shortDid(mintForm.value.targetDid)} · tx ${result.transaction_id}`,
@@ -1389,8 +1388,9 @@ async function executeMint() {
     } else if (status === 503) {
       humanized = `503 — TEG unavailable: ${detail}`
     }
-    mintError.value = humanized
-    uiStore.showError?.('Issuance failed', humanized)
+    const notKnown = keptFailureText(e, t)
+    mintError.value = notKnown ?? humanized
+    uiStore.showError?.(notKnown ? t('keptKey.title', 'Outcome not known') : 'Issuance failed', notKnown ?? humanized)
   } finally {
     mintBusy.value = false
   }

@@ -8,6 +8,7 @@ import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { reputationBondApi } from '@/services/api/reputationBond'
 import { useI18n } from '@/composables/useI18n'
+import { keptFailureText } from '@/services/money/keptSend'
 import { useCurrency } from '@/composables/useCurrency'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { useAlive } from '@/composables/useAlive'
@@ -314,7 +315,7 @@ const handleStake = async () => {
     showStakeModal.value = false
     await loadData()
   } catch (error: unknown) {
-    stakeError.value = error instanceof Error ? error.message : 'Lock failed'
+    stakeError.value = keptFailureText(error, t) ?? (error instanceof Error ? error.message : 'Lock failed')
     uiStore.showError('Lock Failed', stakeError.value)
   } finally {
     isStaking.value = false
@@ -332,7 +333,7 @@ const handleUnstake = async () => {
     showUnstakeModal.value = false
     await loadData()
   } catch (error: unknown) {
-    unstakeError.value = error instanceof Error ? error.message : 'Unlock failed'
+    unstakeError.value = keptFailureText(error, t) ?? (error instanceof Error ? error.message : 'Unlock failed')
     uiStore.showError('Unlock Failed', unstakeError.value)
   } finally {
     isUnstaking.value = false

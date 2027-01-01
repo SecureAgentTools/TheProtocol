@@ -12,6 +12,7 @@ from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_
 # Import JWT-SVID verification instead of simple token verification
 from ...core.jwt_svid import verify_jwt_svid
 from ...core.config import get_settings
+from ...core import move_ids
 from ...core.payment_note import refuse_exchange_note  # 90-SM3: no note begins like the exchange's
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, TransactionCRUD, ReputationService, SystemConfigCRUD, ReputationSignalAlreadyApplied
@@ -58,6 +59,17 @@ async def get_balance(
         agent_id=agent_id,
         balance=balance
     )
+
+
+def _booked_transfer(db: Session, sender_id: str, request, booking: dict, why: Exception):
+    """92-CN: a step failed after the units moved: the booking answers (or a 500 that says they moved), never a refusal."""
+    from .endpoints_treasury import _booked_answer
+    content = _booked_answer(db, None, "token_transfer", lambda: TokenTransferResponse(
+        transaction_id=booking["transaction_id"], status=booking["status"], sender_agent_id=sender_id,
+        receiver_agent_id=request.receiver_agent_id, amount=request.amount, fee_amount=booking["fee_amount"],
+        new_sender_balance=AgentCRUD.get_balance(db, sender_id), timestamp=booking["timestamp"],
+        attached_message=booking["attached_message"]).model_dump(mode="json"), why)
+    return TokenTransferResponse(**content)
 
 
 @router.post(
@@ -109,6 +121,7 @@ async def transfer_tokens(
             detail="Cannot transfer units to yourself"
         )
     
+    booking = {}   # 92-CN: the booked row's facts, read before anything else can fail
     try:
         # Execute transfer with transaction safety
         transaction = TransferService.execute_transfer(
@@ -118,6 +131,7 @@ async def transfer_tokens(
             amount=request.amount,
             attached_message=request.message
         )
+        booking.update(move_ids.facts(transaction))
         
         # Get updated sender balance
         new_sender_balance = AgentCRUD.get_balance(db, sender_id)
@@ -134,7 +148,11 @@ async def transfer_tokens(
             attached_message=transaction.attached_message
         )
         
+    except move_ids.NotKnown:
+        raise          # 92-CN point 13: not a refusal
     except ValueError as e:
+        if booking:
+            return _booked_transfer(db, sender_id, request, booking, e)
         if "Insufficient balance" in str(e):
             raise HTTPException(
                 status_code=HTTP_400_BAD_REQUEST,
@@ -145,6 +163,8 @@ async def transfer_tokens(
             detail=str(e)
         )
     except Exception as e:
+        if booking:
+            return _booked_transfer(db, sender_id, request, booking, e)
         # Log error in production
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
@@ -203,20 +223,8 @@ async def transfer_to_system(
             fee_amount=Decimal("0")  # No additional fees for system transfers
         )
         
-        # Get updated sender balance
-        new_sender_balance = AgentCRUD.get_balance(db, sender_id)
-        
-        return TokenSystemTransferResponse(
-            transaction_id=transaction.transaction_id,
-            status=transaction.status.value,
-            sender_agent_id=sender_id,
-            system_receiver_id=settings.teg_system_treasury_did,
-            amount=request.amount,
-            purpose=request.purpose or "system_fee",
-            new_sender_balance=new_sender_balance,
-            timestamp=transaction.timestamp
-        )
-        
+    except move_ids.NotKnown:
+        raise          # 92-CN point 13: not a refusal
     except ValueError as e:
         if "Insufficient balance" in str(e):
             raise HTTPException(
@@ -233,6 +241,21 @@ async def transfer_to_system(
             status_code=HTTP_400_BAD_REQUEST,
             detail="System transfer failed. Please try again."
         )
+
+    # 92-UK2: the units moved. Nothing from here on may answer a refusal (the registry reads a 400 as "nothing moved"): a
+    # failure here is a 500, which it reads as "not known"
+    new_sender_balance = AgentCRUD.get_balance(db, sender_id)
+
+    return TokenSystemTransferResponse(
+        transaction_id=transaction.transaction_id,
+        status=transaction.status.value,
+        sender_agent_id=sender_id,
+        system_receiver_id=settings.teg_system_treasury_did,
+        amount=request.amount,
+        purpose=request.purpose or "system_fee",
+        new_sender_balance=new_sender_balance,
+        timestamp=transaction.timestamp
+    )
 
 
 @router.get(

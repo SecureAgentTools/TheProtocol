@@ -123,9 +123,13 @@
         <!-- V0670 70-C6: its owner, on the host, uploads the room's logo (a PNG or a JPEG of at most 256 KB, hosted here like an
              organization's) or removes it; without one the room shows its organization's -->
         <div v-if="info.hosted_here && info.my_role === 'owner'" class="rp-logo-ctl" data-testid="room-logo-ctl">
-          <label class="rp-label" for="rp-logo-file">{{ t('ourstate.rooms.logo.label', "The room's logo (a PNG or a JPEG of at most 256 KB)") }}</label>
-          <input id="rp-logo-file" type="file" accept="image/png,image/jpeg" :disabled="busy" data-testid="room-logo-file"
-                 @change="uploadLogo(($event.target as HTMLInputElement).files?.[0])" />
+          <span id="rp-logo-words" class="rp-label">{{ t('ourstate.rooms.logo.label', "The room's logo (a PNG or a JPEG of at most 256 KB)") }}</span>
+          <!-- the browser's own file button speaks the browser's language: it stays in reach of the keyboard, unseen -->
+          <label class="rp-btn rp-file-btn" :class="{ off: busy }" for="rp-logo-file">
+            {{ t('ourstate.rooms.logo.choose', 'Choose a picture') }}
+            <input id="rp-logo-file" class="rp-file" type="file" accept="image/png,image/jpeg" :disabled="busy" data-testid="room-logo-file"
+                   aria-describedby="rp-logo-words" @change="uploadLogo(($event.target as HTMLInputElement).files?.[0])" />
+          </label>
           <button v-if="info.own_logo" type="button" class="rp-btn" data-testid="room-logo-clear" :disabled="busy" @click="act('clear_logo')">
             {{ t('ourstate.rooms.logo.clear', "Remove the room's own logo") }}</button>
         </div>
@@ -432,5 +436,9 @@ a.rp-home:hover, a.rp-home:focus-visible { text-decoration: underline; }
 .rp-btn { font-size: .74rem; padding: .1rem .45rem; border-radius: 6px; border: 1px solid rgba(255,255,255,.22);
   background: transparent; color: inherit; cursor: pointer; }
 .rp-btn:disabled { opacity: .5; cursor: default; }
+.rp-file-btn { position: relative; display: inline-flex; align-items: center; min-height: 24px; }
+.rp-file-btn.off { opacity: .5; cursor: default; }
+.rp-file-btn:focus-within { outline: 2px solid #e2c35a; outline-offset: 2px; }
+.rp-file { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
 .rp-error { margin: 0; color: #f08a8a; }
 </style>

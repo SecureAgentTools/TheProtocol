@@ -197,10 +197,16 @@ def store_out(prefix, kept, runner=subprocess.run):
 
 
 def sign_in_watch(a, sleep, call):
-    """90-SL, the operator's evening: look's call with the host's own reading of the operator's sign-in beside it (treaty_sleep_signin)."""
+    """90-SL, the operator's evening: look's call with the host's own reading of the operator's sign-in beside it (treaty_sleep_signin).
+    A reading that cannot be made leaves its row unmeasured, never the look undone: it runs once and then ends the work left."""
     from urllib.parse import urlparse
     host = urlparse(a.b_public).hostname or ""
-    return signin.watch(sleep, sleep_rows.row_of("sign_in")["within"], call, signin.cert_reader(a.b), signin.door_reader(host))
+    try:
+        read_cert = signin.cert_reader(a.b)
+    except Exception as e:  # noqa: BLE001 - said in the sign-in's row
+        def read_cert(why=e):
+            raise why
+    return signin.watch(sleep, sleep_rows.row_of("sign_in")["within"], call, read_cert, signin.door_reader(host))
 
 
 def run_sleep_flow(a, phase, payload, runner=subprocess.run, timeout=1800, kept=None):

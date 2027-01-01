@@ -14,10 +14,11 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import { useLogger } from '@/composables/useLogger'
 import { useAuthStore } from '@/stores/auth'
 import { NONE_CHOSEN, chosenScopes, offeredScopes } from '@/services/apiKeyScopes'
+import { keysMadeBy, makerName } from '@/services/apiKeyMade'
 
 const log = useLogger('ApiKeys')
 
-const { t } = useI18n()
+const { t, tp } = useI18n()
 const uiStore = useUIStore()
 const authStore = useAuthStore()
 // 90-SM3: the scopes are choices from the registry's list (services/apiKeyScopes)
@@ -200,8 +201,12 @@ const copyToClipboard = async (text: string) => {
 }
 
 // Confirm delete
+const deleteAlsoMade = ref(false)
+const madeByDeleted = computed(() => keyToDelete.value ? keysMadeBy(apiKeys.value, keyToDelete.value.id) : [])
+
 const confirmDelete = (key: ApiKey) => {
   keyToDelete.value = key
+  deleteAlsoMade.value = false
   showDeleteConfirm.value = true
 }
 
@@ -211,15 +216,17 @@ const deleteApiKey = async () => {
 
   isDeleting.value = true
   try {
-    await developerApi.deleteApiKey(String(keyToDelete.value.id))
+    const also = deleteAlsoMade.value && madeByDeleted.value.length > 0
+    const gone = [keyToDelete.value.id, ...(also ? madeByDeleted.value : [])].map(Number)
+    const said = await developerApi.deleteApiKey(String(keyToDelete.value.id), also)
     
     // Remove from list
-    apiKeys.value = apiKeys.value.filter(k => k.id !== keyToDelete.value?.id)
+    apiKeys.value = apiKeys.value.filter(k => !gone.includes(Number(k.id)))
     
     uiStore.showNotification({
       type: 'success',
       title: 'API Key Deleted',
-      message: 'The API key has been deleted'
+      message: 'The API key has been deleted' + (also ? '. ' + tp('apiKeys.made.done', 'Keys it made, revoked with it: {n}.', { n: said.also_revoked ?? gone.length - 1 }) : '')
     })
     
     showDeleteConfirm.value = false
@@ -377,6 +384,9 @@ onMounted(() => {
                     <span class="font-medium">Expires:</span>
                     {{ key.expires_at ? formatDate(key.expires_at) : 'never' }}
                   </p>
+                  <p v-if="key.made_by_key_id" class="text-sm nc-text-secondary" data-testid="ak-made-by">
+                    {{ tp('apiKeys.made.by', 'made by {name}', { name: makerName(apiKeys, key.made_by_key_id) }) }}
+                  </p>
                 </div>
               </div>
               <button
@@ -457,7 +467,7 @@ onMounted(() => {
           <code class="text-cyan-400 font-mono text-sm">{{ detectedRegistryUrl }}</code>
           <p class="text-xs nc-text-muted mt-2">
             Pointing at a different registry? Replace <code>THEPROTOCOL_API_URL</code>
-            in your config with that registry's URL (e.g. <code>https://frame-b.theprotocol.cloud</code>
+            in your config with that registry's URL (e.g. <code>https://asia.theprotocol.cloud</code>
             or <code>https://op-london.op.theprotocol.cloud</code>).
           </p>
         </div>
@@ -620,6 +630,11 @@ onMounted(() => {
               {{ keyToDelete.key_prefix }}...
             </p>
           </NeuralCard>
+
+          <label v-if="madeByDeleted.length" class="flex items-center gap-2 mb-6 nc-text-secondary">
+            <input v-model="deleteAlsoMade" type="checkbox" data-testid="ak-delete-also-made" />
+            <span>{{ tp('apiKeys.made.also', 'Also revoke the keys it made ({n})', { n: madeByDeleted.length }) }}</span>
+          </label>
           
           <div class="flex justify-end gap-3">
             <button

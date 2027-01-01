@@ -18,6 +18,7 @@ Both are status/metadata only. No money, no escrow, no authority — Δ-irreleva
 """
 import asyncio
 import logging
+import time
 
 from sqlalchemy import text
 
@@ -30,6 +31,12 @@ logger = logging.getLogger(__name__)
 _running = False
 CYCLE_SECONDS = 60
 BATCH = 100
+
+# V0692 92-CN point 5: a registry that refuses this one time after time is asked once an hour, until it answers again.
+# Kept in this process: after a restart it is asked again.
+REFUSALS_IN_A_ROW = 3
+REFUSED_EVERY_SECONDS = 3600
+_refusing: dict = {}      # name -> (refusals in a row, when it was last asked)
 
 
 async def _sweep_outbox(db) -> int:
@@ -118,10 +125,18 @@ async def _bootstrap_from_peers(db) -> int:
     adopted = 0
     peers = await xf.active_peer_names(db)
     for name in peers:
+        refused, asked_at = _refusing.get(name, (0, 0.0))
+        now = time.monotonic()
+        if refused >= REFUSALS_IN_A_ROW and now - asked_at < REFUSED_EVERY_SECONDS:
+            continue
         try:
             code, body = await peer_request(db, name, "GET", "/api/v1/federation/contracts-for-peer")
         except Exception:
-            continue
+            continue          # only unreachable: asked as before
+        if code in (401, 403, 404):
+            _refusing[name] = (refused + 1, now)
+        elif code == 200:
+            _refusing.pop(name, None)
         if code != 200 or not isinstance(body, dict):
             continue
         for env in (body.get("contracts") or []):

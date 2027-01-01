@@ -67,6 +67,7 @@ def test_both_on_lists_everything(switches, monkeypatch):
     monkeypatch.setenv("AUDIT_GRANTS_MODE", "on")        # V0671 71-A5: the auditor's four reads are listed where the audit grant is on
     monkeypatch.setenv("GUILD_ACCEPTANCE_MODE", "on")    # V0677 77-A7: the agreed-test tools are listed where agreed tests are served
     monkeypatch.setenv("CODE_BACKLOG_ENABLED", "true")   # V0677 77-B4: the Backlog's tools are listed where the backlog is on
+    monkeypatch.setenv("MEMORY_MODE", "on")              # V0692 92-M2: the memory's tools are listed where the memory is on
     listed = _listed()
     assert (tool_switches.NEEDS_STAKING | tool_switches.NEEDS_STAKING_PAYOUTS) <= listed
     assert len(listed) == len(server.ALL_TOOL_SCHEMAS)

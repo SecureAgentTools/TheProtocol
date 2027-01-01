@@ -950,7 +950,7 @@ async def test_notice_the_order_is_cancelled_with_nothing_held_and_its_own_reaso
 async def test_notice_it_reaches_the_order_the_sweep_would_have_held_back(world, enforce):
     """Ten old unfunded orders, each cancelled by its buyer's notice, no longer stand in front of a newer funded one."""
     for i in range(10):
-        await put(world, f"old{i}", age_min=40 + i, cid=RELAYED)
+        await put(world, f"old{i}", age_min=40 + i, cid=f"{RELAYED}-{i}")   # one reference each: the index allows one row per name
     await put(world, "new", age_min=5, cid=RELAYED)
     world.serve([row("tn", "new", credited="100")])
     for i in range(10):
@@ -1012,7 +1012,7 @@ async def test_notice_the_deposit_leg_check_still_holds_a_late_booking_back(worl
 async def test_notice_the_venues_route_cancels_only_on_a_failed_notice_and_an_old_notice_is_unchanged(world, enforce):
     from agentvault_registry.routers import exchange_federation as ef
     await put(world, "r1", cid=RELAYED)
-    await put(world, "r2", cid=RELAYED)
+    await put(world, "r2", cid=f"{RELAYED}-2")
     async with world.maker() as db:
         plain = ef.FundedNotice(order_id="r1", sent_amount="100", send_tx_id="tx")           # the shape V0687 sends
         out = await ef.federated_order_funded(plain, PEER, db)

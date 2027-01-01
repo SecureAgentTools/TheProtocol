@@ -1,20 +1,20 @@
 // V0680 80-TG: the Guild tour opens one piece of work on the desk and reads its pane: the money and where it ends, the agreed test and its
 // verdict, the order's room and its live card, a payout an organization's rule holds; then the Settled tab, where an order's money ends.
-// Every anchor a step names (each of its fallbacks) is a data-tour the desk, its pane or the board renders; the pane's steps come after
+// Every anchor a step names (each of its fallbacks) is a data-tour the desk, its pane or its credentials line renders; the pane's steps come after
 // the step that opens a row and before any step that changes the route; no step opens the admins' cross-registry settlements page.
 import { describe, expect, it } from 'vitest'
 import { guildTour } from './guild.tour'
 import desk from '@/views/GuildDesk.vue?raw'
 import pane from '@/components/workDesk/WorkDetail.vue?raw'
-import board from '@/views/GuildBoard.vue?raw'
+import creds from '@/components/guild/WorkElsewhere.vue?raw'
 
-const sources = desk + pane + board
+const sources = desk + pane + creds
 const steps = guildTour.steps
 const at = (id: string) => steps.findIndex((s) => s.id === id)
 const step = (id: string) => steps[at(id)]
 
 describe('the Guild tour, extended (80-TG)', () => {
-  it('every anchor is a data-tour on the desk, its pane or the board', () => {
+  it('every anchor is a data-tour on the desk, its pane or its credentials line', () => {
     const all = steps.flatMap((s) => (s.anchor || '').split(',').filter(Boolean))
     expect(all.length).toBeGreaterThan(20)                                           // a loop over nothing passes
     for (const a of all) {

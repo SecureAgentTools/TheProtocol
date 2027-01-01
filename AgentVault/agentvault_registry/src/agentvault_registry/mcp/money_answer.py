@@ -24,8 +24,9 @@ from .refusal import said_beside
 _UNITS = re.compile(
     r"^/api/v1/("
     r"teg/|staking/|a2a-payment/|agora/|guild/orders|org-orders/|contracts/|agents/reputation-bond/"
-    r"|(workflow|pipeline)-templates/[^/]+/purchase)"
-    r"|^/api/v1/contracts/v2$")
+    r"|(workflow|pipeline)-templates/[^/]+/purchase"
+    r"|admin/enforcement/agents/[^/]+/(slash-stake|record-offense))"
+    r"|^/api/v1/contracts/v2$|^/api/v1/admin/contracts/[^/]+/resolve$")
 # the writes under them that move nothing
 _MOVES_NOTHING = re.compile(r"^/api/v1/(teg/(policies|attestations|reputation|transactions/[^/]+/reputation-signal)|staking/rewards/agents/"
                             r"|a2a-payment/(verify|delivered))")

@@ -86,6 +86,7 @@ class FiatRoutedSettlementCompletedReactor(EventStoreReactor):
 
             fp.status = FiatPurchaseStatus.COMPLETED.value
             fp.completed_at = datetime.now(timezone.utc)
+            fp.failure_reason = None
             # Distinguish event-sourced loop closure from HTTP success in the
             # callback_status field for audit clarity.
             if settle_source == "event_reactor":

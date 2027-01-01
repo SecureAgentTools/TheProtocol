@@ -29,7 +29,7 @@
       <textarea v-model="f.proof" rows="2" maxlength="2000" data-testid="bp-proof" :aria-invalid="bad === 'proof' ? 'true' : 'false'"
         :placeholder="t('backlog.propose.proofHint', 'A test reads the payee beside the price on the order page.')"></textarea></label>
     <label class="bp-field"><span>{{ t('backlog.propose.paths', 'The paths it would touch (one per line)') }}</span>
-      <textarea v-model="f.paths" rows="2" spellcheck="false" data-testid="bp-paths" placeholder="views/GuildBoard.vue"></textarea></label>
+      <textarea v-model="f.paths" rows="2" spellcheck="false" data-testid="bp-paths" placeholder="views/GuildDesk.vue"></textarea></label>
 
     <div class="bp-row">
       <label class="bp-field"><span>{{ t('backlog.filters.kind', 'Kind') }}</span>

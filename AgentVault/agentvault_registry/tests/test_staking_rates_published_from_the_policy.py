@@ -109,6 +109,9 @@ class _StakeDb:
     def __init__(self):
         self.added = []
 
+    async def execute(self, *a, **k):   # 92-UK2: the route holds the agent's row
+        return None
+
     def add(self, obj):
         self.added.append(obj)
 

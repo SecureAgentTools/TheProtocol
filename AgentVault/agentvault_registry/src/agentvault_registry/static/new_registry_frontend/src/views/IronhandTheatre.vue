@@ -8,9 +8,9 @@
       <span class="iht-sub">live cross-frame identity travel &middot; SPIRE authentication theatre</span>
     </div>
     <div class="iht-pills">
-      <div class="iht-pill" :class="ihRead !== 'read' ? '' : fabricOk ? 'iht-pill-ok' : 'iht-pill-bad'" data-testid="iht-fabric">
+      <div class="iht-pill" :class="ihRead !== 'read' ? '' : !fabricOk ? 'iht-pill-bad' : spireRead ? 'iht-pill-ok' : ''" data-testid="iht-fabric">
         <span class="iht-pill-dot"></span>SPIRE FABRIC
-        <strong>{{ ihRead !== 'read' ? '—' : fabricOk ? 'NOMINAL' : 'DEGRADED' }}</strong>
+        <strong>{{ ihRead !== 'read' ? '—' : !fabricOk ? 'DEGRADED' : spireRead ? 'NOMINAL' : tr('ironhandView.integrityNotChecked').toLocaleUpperCase() }}</strong>
       </div>
       <div class="iht-pill"><span class="iht-pill-k">enrolled</span><strong>{{ ihRead === 'read' ? ih.summary.db_enrolled : '—' }}</strong></div>
       <div class="iht-pill"><span class="iht-pill-k">revoked</span><strong :class="ih.summary.db_revoked ? 'iht-red' : ''">{{ ihRead === 'read' ? ih.summary.db_revoked : '—' }}</strong></div>
@@ -54,7 +54,7 @@
           @click="selectIdentity(a)"
         >
           <div class="iht-idtop">
-            <span class="iht-iddot" :class="a.spire_entry_exists ? 'iht-dot-ok' : 'iht-dot-warn'"></span>
+            <span class="iht-iddot" :class="entry(a).dot" :title="tr(entry(a).key)"></span>
             <span class="iht-idname">{{ agentName(a) }}</span>
             <span v-if="soloDid === a.did" class="iht-followpill">SHOWN</span>
             <span v-else-if="followAll" class="iht-followpill">ON MAP</span>
@@ -76,7 +76,7 @@
         <div class="iht-cfg-row"><span>SVID TTL</span><b>30m</b></div>
         <div class="iht-cfg-row"><span>Soft revoke</span><b class="iht-grn">&lt;500ms WS</b></div>
         <div class="iht-cfg-row"><span>Attestation</span><b>x509pop</b></div>
-        <div class="iht-cfg-row"><span>SPIRE entries</span><b>{{ ihRead === 'read' ? `${ih.summary.agent_entries}/${ih.summary.total_spire_entries}` : '—' }}</b></div>
+        <div class="iht-cfg-row"><span>SPIRE entries</span><b>{{ ihRead === 'read' && spireRead ? `${ih.summary.agent_entries}/${ih.summary.total_spire_entries}` : '—' }}</b></div>
       </div>
     </aside>
 
@@ -202,9 +202,11 @@ import GlitchOverlay from '@/components/GlitchOverlay.vue'
 import { getCanaryIronhandStatus, getCanaryIronhandEvents } from '@/services/api/canaryIronhand'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
+import { useI18n } from '@/composables/useI18n'
 dayjs.extend(relativeTime)
 
 // ── state ──────────────────────────────────────────────────────
+const { t: tr } = useI18n()
 const ih = ref<any>({ summary: { db_enrolled: 0, db_revoked: 0, agent_entries: 0, total_spire_entries: 0, orphan_entries: 0, missing_entries: 0 }, enrolled: [], revoked: [], orphans: [] })
 /** §FESUITE V0577: the identities read was kept quiet and `ih` starts at zeros, so a failed read said SPIRE FABRIC
  *  NOMINAL in green over "enrolled 0", "revoked 0", "SPIRE entries 0/0" and "No enrolled mTLS identities." */
@@ -351,6 +353,12 @@ const revoking = ref('')              // did currently being revoked
 const enrolledList = computed(() => ih.value.enrolled || [])
 // DIDs of the left-menu identities — the allowlist Follow-All unhides on the map.
 const enrolledDids = computed<string[]>(() => (ih.value.enrolled || []).map((a: any) => a.did).filter(Boolean))
+// V0692 92-CN point 1: an entry is there, missing, or was not looked at (the server was not read, or there is none to ask)
+const spireRead = computed(() => ih.value.summary.spire_read !== false)
+const entry = (a: { spire_entry_exists?: boolean | null }) =>
+  a.spire_entry_exists === true ? { dot: 'iht-dot-ok', key: 'ironhandView.entryConfirmed' }
+    : a.spire_entry_exists === false ? { dot: 'iht-dot-warn', key: 'ironhandView.entryMissing' }
+      : { dot: 'iht-dot-unknown', key: 'ironhandView.entryNotChecked' }
 const fabricOk = computed(() => {
   // Real degradation = SPIRE drift (orphan entries) or a FAILING agent-SVID canary.
   // `missing_entries` (DB-enrolled identities with no running labelled container — e.g.
@@ -753,7 +761,7 @@ onUnmounted(() => { if (timer) clearInterval(timer); if (tickTimer) clearInterva
 .iht-idcard-sel { border-left-color: var(--cy); background: rgba(var(--nc-primary-rgb),.09); }
 .iht-idtop { display: flex; align-items: center; gap: 7px; }
 .iht-iddot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
-.iht-dot-ok { background: #00e676; box-shadow: 0 0 6px rgba(0,230,118,.5); } .iht-dot-warn { background: #ffab00; }
+.iht-dot-ok { background: #00e676; box-shadow: 0 0 6px rgba(0,230,118,.5); } .iht-dot-warn { background: #ffab00; } .iht-dot-unknown { background: var(--muted); }
 .iht-idname { font-size: 12px; color: var(--txt); font-weight: 600; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .iht-followpill { font-family: var(--mono); font-size: 8px; color: var(--cy); border: 1px solid rgba(var(--nc-primary-rgb),.4); border-radius: 3px; padding: 1px 5px; letter-spacing: .08em; }
 .iht-idspiffe { font-family: var(--mono); font-size: 9px; color: var(--muted); margin-top: 3px; }

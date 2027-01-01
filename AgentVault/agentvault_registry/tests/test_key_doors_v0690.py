@@ -22,6 +22,7 @@ EXCEPTIONS = {
     ("security.py", "verify_access_token_required"): "the path a key signs in on",
     ("security.py", "get_current_actor_for_read_or_key"): "a read that takes a key on purpose",
     ("security.py", "key_may_mint"): "a rule of a key's scopes: no key makes a broader key",
+    ("security.py", "end_of_a_new_key"): "writes down which key makes a key, and holds the new key to its end",
     ("security.py", "api_key_grants_admin"): "a rule of a key's scopes: which key reaches an admin gate",
     ("security.py", "require_admin_flag"): "the same rule, in the refusal's words",
     ("security.py", "_check"): "the same rule, inside require_admin_flag",

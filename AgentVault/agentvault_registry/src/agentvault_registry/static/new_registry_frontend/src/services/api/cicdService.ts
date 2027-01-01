@@ -181,6 +181,7 @@ class CICDService {
     release_notes?: string
     config_snapshot?: any
     is_stable?: boolean
+    artifacts?: Record<string, any>
   }): Promise<{ version_id: string; message: string }> {
     // Backend returns: { version_id, message }
     const response = await apiClient.post(
@@ -196,6 +197,12 @@ class CICDService {
       `/agents/${agentDid}/versions`
     )
     return response.data.versions ?? []
+  }
+
+  /** One version with everything it holds, also the texts of its roles, which the list leaves out. */
+  async getVersion(agentDid: string, versionId: string): Promise<{ id: string; version: string; artifacts: Record<string, any> }> {
+    const response = await apiClient.get(`/agents/${agentDid}/versions/${versionId}`)
+    return response.data
   }
 
   async activateVersion(agentDid: string, versionId: string): Promise<{ message: string }> {

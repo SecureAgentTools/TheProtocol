@@ -55,7 +55,7 @@ describe('the words in all nine languages', () => {
     ...['kindTreaty', 'endOrder', 'treatyHow', 'treatyReturned', 'treatyReturnedWhat', 'treatyPaid', 'treatyPaidWhat', 'treatyDone', 'treatyFailed', 'guildShareNetwork',
       'heldOrderWhy', 'heldBusy'].map((k) => `disputesView.v2.${k}`)]
   const PAGES = ['services/guild/otherNetwork.ts', 'services/guild/orderView.ts', 'components/guild/OtherNetworkWork.vue', 'components/workDesk/WorkDetail.vue',
-    'components/disputes/HeldReleaseForm.vue', 'components/disputes/RulerQueue.vue', 'components/disputes/RulingPanel.vue', 'views/GuildBoard.vue', 'views/GuildOrderPage.vue',
+    'components/disputes/HeldReleaseForm.vue', 'components/disputes/RulerQueue.vue', 'components/disputes/RulingPanel.vue', 'views/GuildOrderPage.vue',
     'views/pocket/PocketEarn.vue',
     'components/pocket/guild/PocketBidSheet.vue'].map((f) => fs.readFileSync(path.join(SRC, f), 'utf8')).join('\n')
 

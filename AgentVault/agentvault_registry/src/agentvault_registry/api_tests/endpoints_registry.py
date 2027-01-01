@@ -627,7 +627,7 @@ class EndpointsRegistry:
                 {"method": "POST",   "path": "/admin/developers/{developer_id}/disable-2fa",         "auth": "developer", "description": "Disable 2FA for dev (admin_support)"},
                 {"method": "POST",   "path": "/admin/developers/{developer_id}/force-email-verify",  "auth": "developer", "description": "Force email verified (admin_support)"},
                 {"method": "POST",   "path": "/admin/developers/{developer_id}/revoke-api-keys",     "auth": "developer", "description": "Revoke all API keys (admin_support)"},
-                {"method": "DELETE", "path": "/admin/developers/{developer_id}",                     "auth": "developer", "description": "Hard-delete developer (admin_platform)"},
+                {"method": "DELETE", "path": "/admin/developers/{developer_id}",                     "auth": "developer", "description": "Close a developer account; its data stays (admin_platform)"},
                 {"method": "PUT",    "path": "/admin/developers/{developer_id}/admin-flags",         "auth": "developer", "description": "Update granular admin flags (admin_platform)"},
                 {"method": "GET",    "path": "/admin/developers/{developer_id}/activity",            "auth": "developer", "description": "Recent EventStore audit activity"},
             ],

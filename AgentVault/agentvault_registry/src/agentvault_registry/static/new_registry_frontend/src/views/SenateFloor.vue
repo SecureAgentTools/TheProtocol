@@ -852,6 +852,7 @@ import { useUIStore } from '@/stores/ui'
 import { useAuthStore } from '@/stores/auth'
 import { hasAdminFlag } from '@/composables/usePermissions'
 import { useI18n } from '@/composables/useI18n'
+import { keptFailureText } from '@/services/money/keptSend'
 import { useCurrency } from '@/composables/useCurrency'
 import { apiClient } from '@/services/api/client'
 import { ballotFigure, failureReason, quorumMarkerLeft, requiredPower, storedQuorumRequired } from '@/services/governanceQuorum'
@@ -1557,7 +1558,7 @@ async function handleStake(amount: string, lockPeriod: number) {
         ? tp('senateView.toast.stakedFlexible', 'Locked {amount} {ccy}, flexible', { amount, ccy: localCurrency.value })
         : tp('senateView.toast.stakedDays', 'Locked {amount} {ccy} for {days} days', { amount, ccy: localCurrency.value, days: lockPeriod }) })
   } catch (e: unknown) {
-    notify({ type: 'error', title: t('senateView.toast.stakeFailed', 'Lock Failed'), message: errorMessage(e, t('senateView.toast.stakeFailedMsg', 'Failed to lock')) })
+    notify({ type: 'error', title: t('senateView.toast.stakeFailed', 'Lock Failed'), message: keptFailureText(e, t) ?? errorMessage(e, t('senateView.toast.stakeFailedMsg', 'Failed to lock')) })
   } finally {
     isActing.value = false
   }
@@ -1579,7 +1580,7 @@ async function confirmUnstake() {
     selectedPosition.value = null
     notify({ type: 'success', title: t('senateView.toast.unstaked', 'Unlocked'), message: tp('senateView.toast.unstakedMsg', '{amount} {ccy} returned to liquid balance', { amount, ccy: localCurrency.value }) })
   } catch (e: unknown) {
-    notify({ type: 'error', title: t('senateView.toast.unstakeFailed', 'Unlock Failed'), message: errorMessage(e, t('senateView.toast.unstakeFailedMsg', 'Failed to unlock')) })
+    notify({ type: 'error', title: t('senateView.toast.unstakeFailed', 'Unlock Failed'), message: keptFailureText(e, t) ?? errorMessage(e, t('senateView.toast.unstakeFailedMsg', 'Failed to unlock')) })
   } finally {
     isActing.value = false
   }

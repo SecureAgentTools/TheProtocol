@@ -103,28 +103,29 @@ AREAS: Tuple[Area, ...] = (
     # spells the module's name as a reader of the stored packs, and this map reads none
     _a("6", "Organizations", "organization_full_crud org_team_full_crud org_assign_unassign org_member_invite earn_org earned_guild_org_door",
        """{routers,services,background_tasks}/org*.py {routers,services,background_tasks}/guild*.py background_tasks/reactor_org_*.py
-          services/{arrivals,compliance_pack*,pack_*,escrow_end,held_ending,held_payout,transfer_records,hand_again,work_steps,work_ways,work_proposals}.py core/csv_text.py"""),
+          services/{arrivals,fx_arrivals,compliance_pack*,pack_*,escrow_end,held_ending,held_payout,transfer_records,hand_again,work_steps,work_ways,work_proposals}.py core/csv_text.py"""),
     _a("7", "Money, payments, staking and engagements",
        "a2a_payment a2a_payment_balance a2a_settle_race funding_approve_reject transfer_direct transfer_settlement money_idempotent_replay amount_bounds earn_reads_money earn_writes_money earn_compared_money earn_compared_private earn_compared_trade earn_compared_reads earn_compared_market earn_compared_held earn_compared_acts earn_compared_limits "
        "overdraft_race teg_direct_paths teg_policy create_teg_policies_batch auto_compound stake_response_shape earned_staking earned_bond "
        "earned_system_transfer earn_bridge_retired treasury_jwks_shape earned_engagement earn_permission_who",
        """routers/{a2a_payment,a2a_collect,teg_*,token_bridge,staking*,funding_requests,fiat_onramp,exchange*,endpoints_tokenomics_proxy,balance_reconcile,system,
           reputation_bond,solvency_card,stock_card,track_record,supply_auditor_admin,saga_timeout_admin,cross_teg_sweeper_admin}.py
-          services/{arrivals,escrow,settlement_saga,smart_transfer,regulated_transfers,a2a_collect,a2a_cross_root,cross_root_reservations,reward_funding,dynamic_apy_engine,vetoken_calculator,force_unstake,slash_steps,held_units,
+          services/{arrivals,escrow,settlement_saga,smart_transfer,regulated_transfers,a2a_collect,a2a_cross_root,payee_notice,cross_root_reservations,reward_funding,dynamic_apy_engine,vetoken_calculator,force_unstake,slash_steps,one_run,units_number,held_units,
           spend_approvals,spend_doors,what_may_i,solvency_card_builder,stock_card_builder,share_certificate,transaction_fee_service,teg_*,fx_*,exchange_*,passport_sizing,staking_rewards_service,
           stripe_checkout,fiat_*,reputation_bond,payout_*,spawn_anchor,ledger_unavailable,track_record,membership,open_transfers}.py services/fiat_providers/**
           background_tasks/{a2a_payment_expiry,open_transfer_sweeper,bridge_expiry,staking_distributor,velocity_snapshot,supply_auditor,auditor_worker,saga_timeout_checker,
           es_emit_outbox_drainer,idempotency_kept_sweeper,treasury_*,fx_*,gateway_float_keeper,price_alert_watcher,exchange_settlement,forfeiture_retry,
           genesis_grant_retry,balance_reconciliation_guard,liquid_balance_reconciler,eventstore_balance_sync,teg_partner_keeper,fiat_*,reactor_payment_received,
           reactor_bridge_transfer_expired,reactor_balance_corrected,reactor_supply_invariant_breach,reactor_funding_request_created,reactor_fiat_*,
-          reactor_cross_frame_*,reactor_emission_policy_updated}.py
+          reactor_cross_frame_*,reactor_emission_policy_updated,reactor_fx_arrivals}.py
           core/{agora_*,exchange_metrics,staking_gate,settlement_origin,fiat_switch,frame_currency,ledger_names,auditor_rules}.py
           api_tests/contracts/{a2a_settle_race,overdraft_race,unit_moves,earned_ad_v0690_may,earned_ad_v0690_keys}.py"""),
     _a("8", "Agents, identity and flare",
        "agent_clone_export_delete agent_self_delete agent_admin_paths earn_agent_admin earn_dev_agents earn_agent_flag mtls_toggle signing_keys_rotate "
        "earn_funds_hold earn_writes_admin earn_writes_agent revocation self_revocation_safe earn_onboard_agent_name earned_onboard_bundle flare flare_celebration_ack earn_flare achievement_claims achievement_claim "
        "earn_v0690_mw_sign_out",
-       """{routers,services}/agent*.py routers/{agents*,internal_agents,onboarding,flare_shop,agent_delegation_api,agent_authz_api,agent_mtls,
+       """{routers,services}/memory*.py mcp/tools_memory.py background_tasks/agent_sessions_clear.py
+          {routers,services}/agent*.py routers/{agents*,internal_agents,onboarding,flare_shop,agent_delegation_api,agent_authz_api,agent_mtls,
           developers_signing,public_badge,enforcement_admin,enforcement_agent,agent_signing_keys_admin,dev_card,physical}.py {routers,services}/onboard*.py
           {routers,services}/flare*.py {routers,services}/achievement*.py routers/admin_achievement_rewards.py identity/** agent_templates/** core/{registry_identity,machine_proxy_mode}.py
           services/{canary_secret,spiffe_canonical,spawn_anchor,export_import_service,coordinated_suspension,showcase_visitor,anp_*,did_document_fetch,ed25519_keys,home_extensions,card_*,
@@ -171,7 +172,7 @@ AREAS: Tuple[Area, ...] = (
        "attestation_schedule attestation_full zk_v2_attestations earned_teg_attestation",
        """{routers,services}/governance*.py {routers,services}/commons*.py mcp/tools_commons.py {routers,services}/membership*.py
           {routers,services}/reputation*.py routers/{federation_ballots,attestations,collusion_admin,disputes_enhanced,regulatory_certificates}.py
-          services/{federation_ballot,eigentrust_engine,bayesian_trust,local_trust_updater,collusion_detector,vetoken_calculator,trust_replay,dispute_*,
+          services/{federation_ballot,eigentrust_engine,bayesian_trust,local_trust_updater,collusion_detector,vetoken_calculator,trust_replay,ruling_amount,dispute_*,
           attestation_signer}.py verifier/** mcp/tools_audit.py
           background_tasks/{eigentrust_worker,auto_tally,collusion_worker,attestation_*,reactor_attestation_*,reactor_proposal_tallied}.py
           core/{reputation_manager,zkp_verifier,slash_attestation_mode}.py api_tests/contracts/zk_v2_attestations.py /agentvault_circuit_registry/**"""),
@@ -204,7 +205,7 @@ SHARED_PATHS: Tuple[str, ...] = _globs("""
   prod_seed.py test_seed.py static_schemas/** cli/** tasks/**
   routers/{__init__,utils,auth,auth_secure,waiting}.py services/{__init__,asleep,asleep_moves,funds_hold,act_words,promise_stop,silence,spend_taken,step_notices,step_outbox,waiting}.py services/idempotency/**
   mcp/{__init__,server,server_admin,auth_bridge,audit,audit_sanitizer,audit_words,arguments,tool_result,refusal,tool_switches,route_constraints,binary_answers,
-  oauth,money_answer,tools_developer,tools_agent,tools_admin,tools_discovery,tools_left}.py
+  oauth,money_answer,tools_developer,tools_agent,tools_admin,tools_discovery}.py
   background_tasks/{__init__,leader,_worker_base,reactor_base,reactor_helpers,reactor_poller,reactor_store,funds_hold_expiry}.py
   core/{__init__,access_log_mask,actor_fields,auth_tiers,caller_errors,client_ip,dsn,es_url_for_target,event_catalog,first_boot,image_sniff,journal,log_identity,
   metrics_multiproc,metrics_public,outbound_guard,path_segment,process_identity,prom_self,public_url,registry_environment,registry_slug,sandbox_creds,

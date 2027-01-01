@@ -33,6 +33,7 @@ from agentvault_registry.services.agent_spire import (
     SpireParentUnresolved,
     delete_agent_spire_entry,
     check_agent_spire_entry,
+    spire_entry_known,
     sanitize_did_for_spiffe,
     local_container_exists_for_agent,
     mint_agent_svid,
@@ -794,13 +795,13 @@ async def mtls_status(
     current_agent: models.Agent = Security(get_current_agent),
     db: AsyncSession = Depends(get_db),
 ):
-    """Return the agent's current mTLS enrollment status. `spire_entry_exists` is null where there is none to look for: the
-    agent is not enrolled, or this registry holds its own key."""
+    """Return the agent's current mTLS enrollment status. `spire_entry_exists` is true or false where this registry's
+    identity server answered; it is null where the agent is not enrolled, this registry holds its own key, there is no
+    identity server here to ask, or it did not answer."""
     spire_entry_exists = None
     own_key = await agent_own_key.in_force(db, current_agent)
     if current_agent.mtls_enabled and not (own_key and own_key["held_at"]):
-        entry_id = check_agent_spire_entry(current_agent.did)
-        spire_entry_exists = entry_id is not None
+        spire_entry_exists = spire_entry_known(current_agent.did)
 
     return {
         "enrolled": current_agent.mtls_enabled,
@@ -974,24 +975,17 @@ async def ironhand_targets(
 
 
 def _ironhand_spire_listing() -> tuple:
-    """(`entry count` output, `entry show` output) of this frame's SPIRE server, by IRONHAND's mode: the frame runner's
-    identity ops in "runner" mode (§F6 WP6.1, a frame without the docker socket), docker exec otherwise (today's read).
-    Raises when neither answers; the monitoring view logs it and shows no SPIRE entries, as it always has."""
+    """(`entry count` output, `entry show` output) of this registry's SPIRE server, by IRONHAND's mode: the frame runner's
+    identity ops in "runner" mode (§F6 WP6.1, a frame without the docker socket), docker exec otherwise. Raises when
+    neither answers or a command fails: the monitoring view then says the server was not read and counts nothing."""
     from ..services import agent_spire as _agent_spire
-    if _agent_spire.ironhand_mode() == "runner":
-        _rc_count, count_stdout = _agent_spire._spire_text(["entry", "count"])
-        _rc_show, all_entries_str = _agent_spire._spire_text(["entry", "show"])
-        return count_stdout, all_entries_str
-    import docker as docker_lib
-    client = docker_lib.DockerClient(base_url="unix:///var/run/docker.sock")
-    # §SECFIX (2026-09-25): this frame's own SPIRE server (services/agent_spire.SPIRE_CONTAINER, set per frame). It named
-    # Frame A's container, so on a shared host EU and ASIA listed Frame A's entries as their own.
-    from ..services.agent_spire import SPIRE_CONTAINER as _spire_container
-    container = client.containers.get(_spire_container)
-    ec, out = container.exec_run(["/opt/spire/bin/spire-server", "entry", "count"], demux=True)
-    count_stdout = (out[0] or b"").decode()
-    ec, out = container.exec_run(["/opt/spire/bin/spire-server", "entry", "show"], demux=True)
-    return count_stdout, (out[0] or b"").decode()
+    said = []
+    for what in ("count", "show"):
+        rc, stdout = _agent_spire._spire_text(["entry", what])
+        if rc != 0:
+            raise RuntimeError(f"spire-server entry {what} ended with {rc}")
+        said.append(stdout)
+    return tuple(said)
 
 
 @admin_router.get(
@@ -1005,7 +999,8 @@ async def ironhand_identities(
     """
     Full monitoring view: all SPIRE agent entries cross-referenced with the DB.
     Returns enrolled, revoked, orphan (SPIRE but no DB), missing (DB but no SPIRE).
-    Also updates Prometheus gauges.
+    Also updates Prometheus gauges. `summary.spire_read` says whether this registry's identity server answered; where it
+    did not, or there is none here, `spire_entry_exists` and every count taken from it are null.
     """
     # 1. Query DB for all mTLS-related agents
     enrolled_result = await db.execute(
@@ -1029,14 +1024,18 @@ async def ironhand_identities(
     spire_entry_count = 0
     service_entry_count = 0
     operator_entry_count = 0
+    total_entries = 0
+    spire_service_entries, spire_operator_entries = [], []
+    spire_read = False      # V0692 92-CN point 1: nothing is counted as there, missing or orphaned that was not looked at
+    from ..services import agent_spire as _agent_spire
     try:
+        if _agent_spire.ironhand_mode() == "proxy":
+            raise LookupError("no identity server of this registry's to read")
         count_stdout, all_entries_str = await asyncio.to_thread(_ironhand_spire_listing)
         m = re.search(r"(\d+)", count_stdout)
         total_entries = int(m.group(1)) if m else 0
 
         # Parse entries
-        spire_service_entries = []
-        spire_operator_entries = []
         for block in all_entries_str.split("\n\n"):
             if "SPIFFE ID" not in block:
                 continue
@@ -1063,6 +1062,9 @@ async def ironhand_identities(
             elif "/operator/" in sid:
                 spire_operator_entries.append(entry_info)
                 operator_entry_count += 1
+        spire_read = True
+    except LookupError:
+        pass
     except Exception as e:
         logger.warning(f"[IRONHAND] SPIRE query failed: {e}")
 
@@ -1098,11 +1100,12 @@ async def ironhand_identities(
     # in DB but no SPIRE entry (SVID on the frame); an agent whose own key this registry holds has none on purpose
     own_key_dids = await agent_own_key.holders(db)
     missing_ids = {a.spiffe_id for a in enrolled_agents if a.spiffe_id and a.did not in own_key_dids} - spire_spiffe_ids
+    if not spire_read:
+        orphan_ids, cross_registry_ids, missing_ids = set(), set(), set()
 
     # 4. Build response — join friendly names from the agent-card cache (the `agents`
-    #    table has no name column; the signed card carries it), and treat a frame-enrolled
-    #    identity (mtls_enabled + spiffe) as having a live entry even when this registry
-    #    can't query its frame's SPIRE locally (operators host no spire-server).
+    #    table has no name column; the signed card carries it). Where this registry can't
+    #    read a SPIRE server (operators host none), an entry is neither there nor missing.
     _all_dids = [a.did for a in enrolled_agents] + [a.did for a in revoked_agents]
     name_by_did = {}
     if _all_dids:
@@ -1142,7 +1145,7 @@ async def ironhand_identities(
             "spiffe_id": a.spiffe_id,
             "mtls_enabled": True,
             "enrolled_at": a.mtls_enrolled_at.isoformat() if a.mtls_enrolled_at else None,
-            "spire_entry_exists": (a.spiffe_id in spire_spiffe_ids) or bool(a.mtls_enabled and a.spiffe_id),
+            "spire_entry_exists": (a.spiffe_id in spire_spiffe_ids) if spire_read and a.did not in own_key_dids else None,
             "status": a.status,
             "svid_ttl_seconds": _SVID_TTL,
             "svid_remaining_seconds": _svid_remaining(a.mtls_enrolled_at),
@@ -1166,27 +1169,32 @@ async def ironhand_identities(
     if _PROM_AVAILABLE:
         IRONHAND_ENROLLED.set(len(enrolled_list))
         IRONHAND_REVOKED.set(len(revoked_list))
-        IRONHAND_SPIRE_ENTRIES.set(spire_entry_count)
-        IRONHAND_ORPHANS.set(len(orphan_list))
-        IRONHAND_MISSING.set(len(missing_ids))
+        if spire_read:      # otherwise they keep what the last reading said
+            IRONHAND_SPIRE_ENTRIES.set(spire_entry_count)
+            IRONHAND_ORPHANS.set(len(orphan_list))
+            IRONHAND_MISSING.set(len(missing_ids))
+
+    def _read(count: int) -> Optional[int]:
+        return count if spire_read else None
 
     return {
         "summary": {
-            "total_spire_entries": total_entries if 'total_entries' in dir() else spire_entry_count,
-            "agent_entries": spire_entry_count,
-            "service_entries": service_entry_count,
-            "operator_entries": operator_entry_count,
+            "spire_read": spire_read,
+            "total_spire_entries": _read(total_entries),
+            "agent_entries": _read(spire_entry_count),
+            "service_entries": _read(service_entry_count),
+            "operator_entries": _read(operator_entry_count),
             "db_enrolled": len(enrolled_list),
             "db_revoked": len(revoked_list),
-            "orphan_entries": len(orphan_list),
-            "cross_registry_entries": len(cross_registry_ids),
-            "missing_entries": len(missing_ids),
+            "orphan_entries": _read(len(orphan_list)),
+            "cross_registry_entries": _read(len(cross_registry_ids)),
+            "missing_entries": _read(len(missing_ids)),
         },
         "enrolled": enrolled_list,
         "revoked": revoked_list,
         "orphans": orphan_list,
-        "services": spire_service_entries if 'spire_service_entries' in dir() else [],
-        "operators": spire_operator_entries if 'spire_operator_entries' in dir() else [],
+        "services": spire_service_entries if spire_read else [],
+        "operators": spire_operator_entries if spire_read else [],
     }
 
 

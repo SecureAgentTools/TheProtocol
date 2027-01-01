@@ -2,7 +2,7 @@
   <!-- §OURSTATE-1 — one thread. The composer is a command line (fill, never
        fire); every economic act is a typed card over an EXISTING rail; every
        name renders the WHOLE identity (the mandate). -->
-  <div ref="rootEl" class="ost" :class="{ 'ost--desk': surface === 'desk', 'ost--narrow': narrowPane(paneWidth), 'ost--kb': kbLift > 0, 'ost--finger': fingerFirst }"
+  <div ref="rootEl" class="ost" :class="{ 'ost--desk': surface === 'desk', 'ost--narrow': narrowPane(paneWidth), 'ost--kb': kbLift > 0, 'ost--finger': fingerFirst, 'ost--wide': wideOpen }"
        :style="kbLift > 0 ? { '--ost-kb': `${kbLift}px` } : undefined" :data-kb-lift="kbLift" data-testid="ost-root">
     <header class="ost-head">
       <!-- V0653 (al): beside the list (two panes) the arrow folds and opens the list and never leaves the thread; on a
@@ -61,6 +61,11 @@
               aria-haspopup="menu" :aria-expanded="menuOpen ? 'true' : 'false'"
               @click="menuOpen = !menuOpen"><Icon name="mdi:dots-horizontal" /><span class="ost-settings-word">{{ t('ourstate.settings.word', 'Settings') }}</span></button>
     </header>
+    <!-- V0692 92-SP3: after Look, one line leads back to the room one came from -->
+    <button v-if="backNote && backNote.dm === convId" type="button" class="ost-sessback" data-testid="ost-sessions-back"
+            @click="goBack"><Icon name="mdi:chevron-left" aria-hidden="true" /><span>{{ tp('ourstate.sessions.backTo', 'Back to {room}', { room: backNote.title }) }}</span></button>
+    <!-- V0692 92-SP3: where the side has no room (a phone, Pocket, a narrow window), one line under the title -->
+    <ChatSessionsLine v-if="sessionsLineOn" :view="sessions.view.value" :now="sessions.now.value" @open="sessionsSheet = true" />
     <!-- V0662: the search panel: a field, the lines found (the words marked), a press jumps to a line -->
     <section v-if="searchOpen" class="ost-search" data-testid="ost-search">
       <div class="ost-search-row">
@@ -817,10 +822,11 @@
     </div><!-- .ost-col -->
     <ChatSidePanel v-if="sideOn" :folded="sideFolded" @fold="setSideFolded" :org-id="String(room?.org_id || '')" :viewer-key="myKey || 'me'"
                    :room-id="roomNow ? convId : ''" :token="token" :show-approvals="hasOrgRails(kind, room)"
+                   :sessions-count="sessionsCount" :sessions-mark="urgentState(sessions.view.value)" :sessions-only="kind === 'dm'"
                    :approvals-count="approvalsCount" :focus-approvals="!!focusApprovalId"
                    :wake-modes="room?.wake_modes || null" :can-set-wake="!!room?.can_set_wake" :wake-busy="wakeBusy"
                    :board-first-line="boardFirstLine(room?.board?.text)" :mentions-count="unreadMentionList.length"
-                   @set-wake="(key, m) => setWake(key, m)" @message="(a) => (dmTarget = a)" @mention="insertMention">
+                   @set-wake="(key, m) => setWake(key, m)" @message="(a) => (dmTarget = a)" @mention="insertMention" @wide="openWide">
       <!-- V0653 (al): WAITING ON YOU keeps its count; the requests themselves are pinned above the history, and this
            section opens their whole list there -->
       <template #approvals>
@@ -833,6 +839,10 @@
             {{ t('ourstate.side.approvalsOpen', 'Show them all there') }}</button>
         </template>
       </template>
+      <template v-if="sessionsSideOn" #sessions>
+        <ChatSessions :view="sessions.view.value" :names="sessions.names.value" :now="sessions.now.value" :busy="sessionBusy"
+                      :notice="sessionNotice" :notice-bad="sessionNoticeBad" @act="onSessionAct" />
+      </template>
       <template v-if="hasOrgRails(kind, room)" #board>
         <ChatBoard :board="room?.board || null" :token="token" :conversation-id="convId" :org-id="String(room?.org_id || '')"
                    capped @update="onBoardUpdate" />
@@ -844,10 +854,29 @@
       </template>
       <!-- V0662: the session board: its own section, for the room's operators only (the registry says who reads it; a refusal hides it) -->
       <template v-if="room?.my_is_operator" #agentstatus>
-        <ChatAgentStatus :token="token" :conversation-id="convId" />
+        <ChatAgentStatus :token="token" :conversation-id="convId" :leave-out="sessionDids" />
       </template>
     </ChatSidePanel>
     </div><!-- .ost-body -->
+    <!-- V0692 92-SP4: the day, what it used and the graph -->
+    <SessionsWide v-if="wideOpen" :agents="sessions.agents.value" :view="sessions.view.value" :names="sessions.names.value" :now="sessions.now.value"
+                  :narrow="narrowPane(paneWidth)" :style="narrowPane(paneWidth) ? { top: `${headHeight}px` } : undefined" :busy="sessionBusy"
+                  :notice="sessionNotice" :notice-bad="sessionNoticeBad" @act="onSessionAct" @back="closeWide" />
+    <!-- V0692 92-SP3: the sessions from below, opened by the line under the title -->
+    <div v-if="sessionsSheet && sessionsLineOn" class="ost-sheet-veil" data-testid="ost-sessions-sheet" @click.self="sessionsSheet = false">
+      <div class="ost-sheet" role="dialog" aria-modal="true" :aria-label="t('ourstate.side.sessions', 'Sessions')">
+        <div class="ost-sess-head">
+          <h2>{{ t('ourstate.side.sessions', 'Sessions') }}</h2>
+          <span>{{ sessionsCount }}</span>
+          <button type="button" class="ost-sess-wide" data-testid="ost-sessions-wide" @click="openWide">
+            {{ t('ourstate.sessions.open24', '24 hours') }}</button>
+          <button ref="sessionsCloseEl" type="button" class="ost-sess-x" :aria-label="t('common.close', 'Close')" data-testid="ost-sessions-close"
+                  @click="sessionsSheet = false"><Icon name="mdi:close" aria-hidden="true" /></button>
+        </div>
+        <ChatSessions :view="sessions.view.value" :names="sessions.names.value" :now="sessions.now.value" :busy="sessionBusy"
+                      :notice="sessionNotice" :notice-bad="sessionNoticeBad" @act="onSessionAct" />
+      </div>
+    </div>
     <ChatLineSheet v-if="sheetLine" :title="sheetTitle" :actions="actionsFor(sheetLine)" @pick="runLineAction" @close="sheetFor = ''" />
     <!-- V0655 (ay): a direct message to a member, in a small window over this room (the side panel's Message) -->
     <Teleport to="body">
@@ -1417,6 +1446,12 @@ import ChatEraseAsk from '@/components/ourstate/ChatEraseAsk.vue'
 import { copyLine, markDate, markLine, offerErase, type EraseCopy } from '@/services/chat/erase'
 import ChatBoard from '@/components/ourstate/ChatBoard.vue'
 import ChatAgentStatus from '@/components/ourstate/ChatAgentStatus.vue'
+import ChatSessions from '@/components/ourstate/ChatSessions.vue'
+import ChatSessionsLine from '@/components/ourstate/ChatSessionsLine.vue'
+import SessionsWide from '@/components/ourstate/SessionsWide.vue'
+import { useMySessions } from '@/composables/useMySessions'
+import { urgentState, type Action, type SessionRow } from '@/services/chat/sessionsView'
+import { agentSitsHere, dmWith, lineFor, nameIsAmbiguous } from '@/services/chat/sessionsActs'
 import ChatMentionsList from '@/components/ourstate/ChatMentionsList.vue'
 import { useNotificationStore } from '@/stores/notifications'
 import { inView, mentionsOfYou, namesYou, pillState, pillText, unreadMentions } from '@/services/chat/mentions'
@@ -1621,7 +1656,116 @@ const rootEl = ref<HTMLElement | null>(null)
 const paneWidth = ref(0)
 const paneHeight = ref(0)       // V0662: the composer grows to a share of THIS
 const surface = computed(() => chatSurfaceFor(base.value))
-const sideOn = computed(() => showSidePanel(paneWidth.value, kind.value, room.value?.org_id, surface.value))
+const counterpartyDid = computed(() =>
+  counterparty.value?.ptype === 'agent' ? counterparty.value.agent_did : null)
+/* V0692 92-SP3: the viewer's own agents' sessions. They stand in the side of a room, and of a direct message with an agent
+   of the viewer's own that reports them; where the side does not show, one line under the title opens them from below. */
+const sessions = useMySessions(token)
+const dmSessionsAgent = computed(() => kind.value === 'dm' && !!counterpartyDid.value
+  && sessions.view.value.rows.some((r) => r.did === counterpartyDid.value))
+const sessionsHere = computed(() => sessions.view.value.present && (kind.value === 'org' || kind.value === 'room' || dmSessionsAgent.value))
+const sideOn = computed(() => showSidePanel(paneWidth.value, kind.value, room.value?.org_id, surface.value, dmSessionsAgent.value))
+const sessionsSideOn = computed(() => sideOn.value && sessionsHere.value)
+const sessionsLineOn = computed(() => sessionsHere.value && !sideOn.value)
+const sessionsSheet = ref(false)
+const sessionsCloseEl = ref<HTMLButtonElement | null>(null)
+watch(sessionsSheet, (open) => { if (open) void nextTick(() => sessionsCloseEl.value?.focus()) })
+const sessionDids = computed(() => sessions.view.value.rows.map((r) => r.did))
+const sessionsCount = computed(() => {
+  const v = sessions.view.value
+  if (v.keeper !== 'live') return t('ourstate.sessions.unknown', 'unknown')
+  return v.openCount ? tp('ourstate.sessions.open', '{n} open', { n: v.openCount }) : t('ourstate.sessions.noneOpen', 'none open')
+})
+const sessionBusy = ref<string | null>(null)
+const sessionNotice = ref('')
+const sessionNoticeBad = ref(false)
+const backNote = ref<{ dm: string; back: string; title: string } | null>(null)
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+function sayOfSession(text: string, bad = false) {
+  sessionNotice.value = text
+  sessionNoticeBad.value = bad
+  if (noticeTimer) clearTimeout(noticeTimer)
+  noticeTimer = bad ? null : setTimeout(() => { sessionNotice.value = '' }, 8000)
+}
+onUnmounted(() => { if (noticeTimer) clearTimeout(noticeTimer) })
+/* V0692 92-SP4: the sessions opened wide stand in the room's place. It is part of the address, so the browser's way back
+   leaves it again; the room stays mounted under it and keeps its place. */
+const wideOpen = computed(() => sessionsHere.value && route.query.sessions === 'wide')
+let widePushed = false
+const headHeight = ref(0)
+function openWide() {
+  sessionsSheet.value = false
+  widePushed = true
+  router.push({ query: { ...route.query, sessions: 'wide' } }).catch(() => { widePushed = false })
+}
+async function leaveWide() {
+  widePushed = false
+  await router.replace({ query: { ...route.query, sessions: undefined } }).catch(() => {})
+}
+function closeWide() {
+  if (widePushed) { widePushed = false; router.back() } else void leaveWide()
+}
+watch(wideOpen, (open) => {
+  if (open) void nextTick(() => { headHeight.value = (rootEl.value?.querySelector('.ost-head') as HTMLElement | null)?.offsetHeight || 0 })
+  else widePushed = false
+}, { immediate: true })
+watch(convId, (id) => {
+  sessionsSheet.value = false
+  sessionNotice.value = ''
+  if (backNote.value && id !== backNote.value.dm) backNote.value = null     // left that direct message: the line goes with it
+})
+function goBack() {
+  const to = backNote.value?.back
+  backNote.value = null
+  if (to) router.push(`${base.value}/${to}`).catch(() => {})
+}
+/** Open the direct message with the agent; from a room, remember the way back. */
+async function openSessionDm(did: string, known = ''): Promise<boolean> {
+  const id = known || await dmWith(did, token.value)
+  if (!id) return false
+  if (id !== convId.value) {
+    if (kind.value !== 'dm') {
+      backNote.value = { dm: id, back: convId.value, title: String(room.value?.title || t('ourstate.rooms.room', 'Org room')) }
+    }
+    await router.push(`${base.value}/${id}`)
+  }
+  return true
+}
+/** A button of the sessions: it writes the line a person would write, never anything else. */
+async function onSessionAct(row: SessionRow, action: Action) {
+  if (sessionBusy.value) return
+  sessionBusy.value = row.id
+  sessionNotice.value = ''
+  try {
+    // these two go to the conversation, so the wide view makes room first
+    if (wideOpen.value && (action === 'look' || action === 'call')) await leaveWide()
+    if (action === 'look') {
+      sessionsSheet.value = false
+      await openSessionDm(row.did)
+      return
+    }
+    const here = { kind: kind.value, convId: convId.value, token: token.value, dmAgent: counterpartyDid.value || '' }
+    const inHere = !nameIsAmbiguous(row, sessions.view.value.rows) && await agentSitsHere(row.did, here)
+    if (action === 'call') {
+      sessionsSheet.value = false
+      if (!inHere && !(await openSessionDm(row.did))) return
+      await nextTick()
+      insertMention(row.agentName)
+      return
+    }
+    const ownerToken = here.token       // the line is the owner's own, whatever the box says: the keeper obeys no other
+    const target = inHere ? here.convId : await dmWith(row.did, ownerToken)
+    if (!target) throw new Error('no conversation')
+    const line = lineFor(action, row.agentName)
+    await chatApi.postMessage(ownerToken, target, { kind: 'text', body: line, client_ref: uuid() })
+    sayOfSession(inHere ? tp('ourstate.sessions.sentHere', 'Sent: {line}', { line })
+      : tp('ourstate.sessions.sentDm', 'Sent to your direct message with {name}: {line}', { name: row.agentName, line }))
+  } catch (e: any) {
+    sayOfSession(e?.detail || t('ourstate.sessions.sendFailed', 'The line was not sent. Try again.'), true)
+  } finally {
+    sessionBusy.value = null
+  }
+}
 /* the side folded to its edge (kept per person on this device; read once the viewer is known, further down) */
 const sideFolded = ref(false)
 /* V0652 (ac): the board outside the side panel (no panel at this width, or the panel folded): one entry in the hosting line, for a
@@ -1652,8 +1796,6 @@ const isAgentThread = computed(() => kind.value === 'agent_service')
 const isSupportThread = computed(() => kind.value === 'support')
 // V0689 89-ES: an agent's notice thread (the registry's own lines: services/noticeLinks reads what each is about)
 const isNoticeThread = computed(() => kind.value === 'system')
-const counterpartyDid = computed(() =>
-  counterparty.value?.ptype === 'agent' ? counterparty.value.agent_did : null)
 
 /* ── load + realtime ── */
 // §COCKPITDESK (2026-10-15): every read is for the thread on screen when it answers. Switching threads while one was
@@ -2157,6 +2299,7 @@ function openCardHistory(m: any) {
 }
 
 const chatStream: any = useChatStream({
+  onSessionsChanged: (data) => sessions.apply(data),     // V0692 92-SP3
   onMessage: (env) => { if (env.conversation_id === convId.value) ingest(env.message) },
   onPing: (env) => { if (env.conversation_id === convId.value) ingest(env.message) },
   onCardUpdate: (env) => { if (env.conversation_id === convId.value) applyUpdate(env.message as any) },
@@ -5248,7 +5391,9 @@ function closeTopSheet() {
   else if (membersOpen.value) membersOpen.value = false
   else if (auditOpen.value) auditOpen.value = false
   else if (blockConfirm.value) blockConfirm.value = false
+  else if (sessionsSheet.value) sessionsSheet.value = false
   else if (menuOpen.value) closeMenu()
+  else if (wideOpen.value) closeWide()
 }
 
 // V0664 (his seq 3744: "the suggestions of my keyboard are covering the bottom part of the chat, I can't see what I type"): Chrome on a
@@ -5823,6 +5968,21 @@ button.ost-react-n { cursor: pointer; }
 /* V0681 80-F5: a sheet is a column capped at 82vh that scrolls; its children keep their height and the sheet scrolls, never shrinking a child
    below its content (the members panel's rows collapsed to their 48 px floor and spilled into each other) */
 .ost-sheet > * { flex-shrink: 0; }
+/* V0692 92-SP3: the way back after Look, and the head of the sessions' sheet */
+.ost-sessback { display: flex; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 0 10px; border: 0; background: none;
+  color: var(--nc-primary, #00d2d2); font: inherit; font-size: .78rem; cursor: pointer; flex: none; text-align: left; }
+.ost-sessback span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ost-sess-head { display: flex; align-items: center; gap: 10px; }
+.ost-sess-head h2 { margin: 0; font-size: .95rem; }
+.ost-sess-head span { margin-left: auto; font-size: .76rem; color: #a9b3c1; }
+.ost-sess-wide { min-height: 44px; padding: 0 14px; border: 1px solid var(--nc-border, #2a3140); border-radius: 99px; background: none; color: inherit; font: inherit; font-size: .8rem; cursor: pointer; }
+/* V0692 92-SP4: opened wide, the room stays laid out and unseen (its scroll stays where it was); on a phone its head stays */
+.ost--wide { position: relative; }
+.ost--wide > * { visibility: hidden; }
+.ost--wide > .sw { visibility: visible; position: absolute; inset: 0; z-index: 5; background: var(--nc-bg, #0a0d14); }
+.ost--wide.ost--narrow > .ost-head { visibility: visible; }
+.ost-sess-x { display: grid; place-items: center; width: 44px; height: 44px; border: 0; background: none; color: inherit; cursor: pointer; }
+@media (pointer: coarse) { .ost-sessback { min-height: 44px; } }
 /* §FINDFIX — ALL 15 thread sheets ride this one pair: on desktop they become
    centered dialogs above the shell chrome (sidebar z-index 10000); the phone
    bottom sheet below the breakpoint is byte-identical. */

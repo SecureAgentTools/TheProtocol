@@ -258,6 +258,14 @@ class FiatRoutedLocalReconciler:
                 if not target_agent_did:
                     return
 
+                # 92-UK2: what the ledger already booked for this purchase is not sent again
+                try:
+                    from agentvault_registry.routers.fiat_onramp import _routed_payment_booked
+                    booked = await _routed_payment_booked(db, current.id, target_agent_did)
+                except Exception:
+                    logger.exception("[FiatRoutedLocalReconciler] the ledger's rows could not be read for %s", current.id)
+                    return
+
                 # Fund local agent
                 teg_url = (
                     os.getenv("TEG_API_BASE_URL")
@@ -265,34 +273,38 @@ class FiatRoutedLocalReconciler:
                     or "http://teg-layer:8080"
                 )
                 teg_admin_key = os.getenv("TEG_ADMIN_API_KEY", "")
-                try:
-                    async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
-                        resp = await client.post(
-                            f"{teg_url}/api/v1/admin/treasury/transfer",
-                            headers={"Authorization": f"Bearer {teg_admin_key}"},
-                            json={
-                                "target_agent_id": target_agent_did,
-                                "amount": str(current.amount_avt),
-                                "reason": "fiat_purchase",
-                                "reference_id": current.id,
-                            },
-                        )
-                        if resp.status_code != 200:
-                            logger.error(
-                                "[FiatRoutedLocalReconciler] local treasury/transfer failed %s: %s",
-                                resp.status_code, resp.text[:200],
+                tx_data = {"transaction_id": booked}
+                if booked is None:
+                    try:
+                        async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
+                            resp = await client.post(
+                                f"{teg_url}/api/v1/admin/treasury/transfer",
+                                headers={"Authorization": f"Bearer {teg_admin_key}",
+                                         "Idempotency-Key": f"fiat-routed-{current.id}"},   # the key the HTTP path sends under
+                                json={
+                                    "target_agent_id": target_agent_did,
+                                    "amount": str(current.amount_avt),
+                                    "reason": "fiat_purchase",
+                                    "reference_id": current.id,
+                                },
                             )
-                            return
-                        tx_data = resp.json()
-                except Exception as exc:
-                    logger.exception(
-                        "[FiatRoutedLocalReconciler] local treasury error for %s", current.id
-                    )
-                    return
+                            if resp.status_code != 200:
+                                logger.error(
+                                    "[FiatRoutedLocalReconciler] local treasury/transfer failed %s: %s",
+                                    resp.status_code, resp.text[:200],
+                                )
+                                return
+                            tx_data = resp.json()
+                    except Exception as exc:
+                        logger.exception(
+                            "[FiatRoutedLocalReconciler] local treasury error for %s", current.id
+                        )
+                        return
 
                 current.avt_transfer_tx_id = tx_data.get("transaction_id", "")
                 current.status = FiatPurchaseStatus.COMPLETED.value
                 current.completed_at = datetime.datetime.now(datetime.timezone.utc)
+                current.failure_reason = None
                 await db.commit()
 
                 try:

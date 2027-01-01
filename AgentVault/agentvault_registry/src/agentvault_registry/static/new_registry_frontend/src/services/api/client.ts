@@ -9,6 +9,7 @@ import { errorHandler } from '@/utils/errorHandler'
 import { useLogger } from '@/composables/useLogger'
 import { useI18n } from '@/composables/useI18n'
 import { adminFlagsFor, mayCall, noteRefusal } from './adminGuard'
+import { markReplayed } from '@/services/money/sendOutcome'
 import { hashPagePath, isSessionFreePage } from '@/services/sessionFreePages'
 
 const log = useLogger('apiClient')
@@ -362,7 +363,8 @@ async function sessionVerdict(): Promise<'refreshed' | 'valid' | 'refused' | 'un
 // Response interceptor for error handling
 apiClient.interceptors.response.use(
   (response) => {
-    // Handle successful responses
+    // 92-UK2: an answer the registry gave again under the same Idempotency-Key says so in its data (keptSend shows it)
+    if (response) response.data = markReplayed(response.data, response.headers)
     return response
   },
   async (error: AxiosError) => {

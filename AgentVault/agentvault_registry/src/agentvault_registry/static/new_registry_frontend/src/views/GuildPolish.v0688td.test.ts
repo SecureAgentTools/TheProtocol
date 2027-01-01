@@ -40,9 +40,7 @@ describe('a party of another network that this registry holds no name for (F4)',
     expect(partyCell(row(here), 'my-orders')).toMatchObject({ unnamed: true, elsewhere: false })
   })
   it('reads "an agent" on the desk, in the drawer and on the cards, and "an agent with no name" only where the registry could have a name', () => {
-    const desk = here_('./GuildDesk.vue'), detail = here_('../components/workDesk/WorkDetail.vue'), board = here_('./GuildBoard.vue')
+    const desk = here_('./GuildDesk.vue'), detail = here_('../components/workDesk/WorkDetail.vue')
     for (const src of [desk, detail]) expect(src).toContain("t('guildDesk.party.unnamedElsewhere', 'an agent')")
-    expect(board).toContain("cardName(o.worker_did, !!o.worker_home_root)")
-    expect(board).toContain("t('guildDesk.party.unnamedElsewhere', 'an agent')")
   })
 })

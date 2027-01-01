@@ -28,27 +28,42 @@
 
     <!-- FIND WORK -->
     <template v-if="tab === 'find'">
+      <!-- 92-FN: the same search and sorting as on the desk -->
+      <TaskSearch :model-value="search" :agent="agentDid ? actingName : ''" @update:model-value="setSearch" />
+      <p v-if="fitsRefused" class="pe-peers" data-testid="pe-fits-refused">{{ fitsRefused }}</p>
+      <FitWatch v-if="fitsDid" :key="fitsDid" :agent="fitsDid" :name="actingName" />
       <div v-if="netLoading" class="pe-list"><div v-for="n in 3" :key="n" class="pe-skel"></div></div>
       <ul v-else class="pe-list">
-        <li v-for="o in findOrders" :key="(o._local ? 'here:' : 'peer:') + o.id" class="pe-card" :data-local="o._local ? 1 : 0" data-testid="pe-find-order" @click="selectTask(o)">
+        <template v-for="o in shownFind" :key="o._more ? 'cannot' : (o._local ? 'here:' : 'peer:') + o.id">
+        <li v-if="o._more">
+          <button type="button" class="pe-btn pe-ghost" :aria-expanded="showRefused ? 'true' : 'false'" data-testid="pe-cannot" @click="showRefused = !showRefused">
+            {{ tp('guildFit.cannot', '{n} more that {agent} cannot take', { n: o._more, agent: actingName }) }}</button>
+        </li>
+        <li v-else class="pe-card" :data-local="o._local ? 1 : 0" data-testid="pe-find-order" @click="selectTask(o)">
           <div class="pe-card-top">
             <span class="pe-host"><Icon :name="o._local ? 'mdi:home' : 'mdi:web'" /> {{ o._local ? t('pocket.earn.thisRegistry', 'This registry') : onNetwork(o.host_name, o.host_root, tp) }}</span>
             <span class="pe-bounty">{{ fmt(o.bounty) }} <small>{{ o.currency }}</small></span>
           </div>
           <div class="pe-card-title">{{ o.title }}</div>
           <div class="pe-card-meta"><Icon name="mdi:account" /> {{ posterOf(o) }}<span v-if="o.bid_count != null"> · {{ bidCountLabel(o.bid_count) }}</span></div>
+          <FitWhy v-if="fitsDid" :fit="o.fit" :agent="fitsDid" :elsewhere="!o._local" />
         </li>
+        </template>
         <li v-if="localErr" class="pe-empty pe-err" data-testid="pe-local-err">
           <Icon name="mdi:alert-circle-outline" class="pe-empty-ico" />
           <p>{{ t('pocket.earn.hereFailed', 'Could not read this registry\'s open orders') }}: {{ localErr }}</p>
-          <button class="pe-retry" @click="loadNetwork">{{ t('cta.retry', 'Retry') }}</button>
+          <button class="pe-retry" @click="loadNetwork()">{{ t('cta.retry', 'Retry') }}</button>
         </li>
         <li v-if="netErr" class="pe-empty pe-err" data-testid="pe-net-err">
           <Icon name="mdi:alert-circle-outline" class="pe-empty-ico" />
           <p>{{ t('pocket.earn.boardFailed', 'Could not reach the network board') }}: {{ netErr }}</p>
-          <button class="pe-retry" @click="loadNetwork">{{ t('cta.retry', 'Retry') }}</button>
+          <button class="pe-retry" @click="loadNetwork()">{{ t('cta.retry', 'Retry') }}</button>
         </li>
-        <li v-if="!localErr && !netErr && !findOrders.length" class="pe-empty">
+        <li v-if="!localErr && !netErr && !findOrders.length && asking" class="pe-empty" data-testid="pe-find-none">
+          <p>{{ t('guildDesk.emptyFiltered', 'No work matches these filters.') }}</p>
+          <button type="button" class="pe-btn pe-ghost" data-testid="pe-find-clear" @click="setSearch({ sort: search.sort, fits: search.fits })">{{ t('guildDesk.filters.clear', 'Clear the filters') }}</button>
+        </li>
+        <li v-if="!localErr && !netErr && !findOrders.length && !asking" class="pe-empty">
           <Icon name="mdi:briefcase-search" class="pe-empty-ico" />
           <p>{{ t('pocket.earn.noOpenWorkAny', 'No open work here or on peer registries right now. Pull down to refresh.') }}</p>
         </li>
@@ -352,6 +367,12 @@ import { useAuthStore } from '@/stores/auth'
 import { usePocketAgent } from '@/composables/usePocketAgent'
 import { usePullToRefresh } from '@/composables/usePullToRefresh'
 import { guildApi } from '@/services/api/guild'
+import TaskSearch from '@/components/guild/TaskSearch.vue'
+import FitWhy from '@/components/guild/FitWhy.vue'
+import FitWatch from '@/components/guild/FitWatch.vue'
+import { takes } from '@/services/guild/fit'
+import { askFromQuery, withAsk, type TaskAsk } from '@/services/guild/taskAsk'
+import { highestFirst, nearestFirst } from '@/services/guild/networkBoard'
 import { disputeDoorQuery } from '@/services/guild/disputeOf'
 import { useCurrency } from '@/composables/useCurrency'
 import { useActingContext } from '@/composables/useActingContext'
@@ -393,7 +414,26 @@ const hostName = (u: string) => { try { return new URL(u).hostname.replace('.the
 const netErr = ref(''); const mineErr = ref(''); const credsErr = ref('')
 // V0677 77-W5: Find work lists this registry's own open orders too (they were never shown), each source's failure apart
 const localOrders = ref<any[]>([]); const localErr = ref(''); const localNames = ref<Record<string, string | null>>({})
-const findOrders = computed(() => [...localOrders.value, ...netOrders.value])
+const route = useRoute()
+const router = useRouter()
+// 92-FN: what is asked stands in the address; a sorting holds over both registries' rows together
+const search = computed(() => askFromQuery((route.query || {}) as Record<string, unknown>))
+const asking = computed(() => Object.keys(search.value).some((k) => k !== 'sort' && k !== 'fits'))
+function setSearch(a: TaskAsk) { void router.replace({ query: withAsk((route.query || {}) as Record<string, unknown>, a) as Record<string, string> }) }
+const findOrders = computed(() => {
+  const rows = [...localOrders.value, ...netOrders.value]
+  return search.value.sort ? rows.sort(search.value.sort === 'amount' ? highestFirst : nearestFirst) : rows
+})
+/* 92-FN: "Fits": each row judged for the acting agent; what it cannot take is counted at the end of the list, never hidden */
+const fitsRefused = ref('')
+const fitsDid = computed(() => (search.value.fits && !fitsRefused.value ? String((auth as any).activeAgent?.did || '') : ''))
+const showRefused = ref(false)
+const shownFind = computed<any[]>(() => {
+  const rows: any[] = findOrders.value
+  if (!fitsDid.value) return rows
+  const refused = rows.filter((o) => !takes(o.fit))
+  return refused.length ? [...rows.filter((o) => takes(o.fit)), { _more: refused.length }, ...(showRefused.value ? refused : [])] : rows
+})
 
 // §POCKETBRIDGE #PK3 — the ONE shared agent-context brain (sealed-vault aware).
 const { credAgents, noAgentReason, chooseReason, ensureAgentFor, restoreActing } = usePocketAgent()
@@ -485,15 +525,22 @@ let mineLoaded = false
 // param is `k`, NOT `t`: `t` is the translate function in this scope.
 function setTab(k: 'find' | 'mine') { tab.value = k; if (k === 'mine' && !mineLoaded) { mineLoaded = true; loadMine() } }
 // the header's switch: what is the acting agent's own (its credentials) is read again
-watch(agentDid, () => { mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; loadMine() } })
+watch(agentDid, () => { fitsRefused.value = ''; mineLoaded = false; if (tab.value === 'mine') { mineLoaded = true; loadMine() } })
 
-async function loadNetwork() {
-  netLoading.value = true; netErr.value = ''; localErr.value = ''
+let findSeq = 0
+async function loadNetwork(quiet = false) {
+  const seq = ++findSeq
+  netLoading.value = !quiet; netErr.value = ''; localErr.value = ''
   const why = (e: any) => e?.response?.data?.detail || e?.message || t('pocket.common.requestFailed', 'request failed')
   // §POCKETBRIDGE2 W1 — an unreachable board is not an empty board; V0677 77-W5: neither is an unreachable registry
   // each read inside its own promise, so a read that throws at once is a failure line too, never a stuck spinner
-  const [here, peers] = await Promise.allSettled([Promise.resolve().then(() => guildApi.board('open')),
-                                                Promise.resolve().then(() => guildApi.networkBoard())])
+  const asked = search.value
+  const fits = fitsDid.value || undefined
+  const [here, peers] = await Promise.allSettled([Promise.resolve().then(() => guildApi.board('open', 50, undefined, asked, fits)),
+                                                Promise.resolve().then(() => guildApi.networkBoard(asked, fits))])
+  if (seq !== findSeq) return          // a newer question is on its way: its answer is the one that counts
+  // refused for this agent: the registry says why, and the list is read without (the watch on fitsDid asks again)
+  if (fits && here.status === 'rejected' && (here.reason as any)?.response?.status === 403) { fitsRefused.value = why(here.reason); return }
   if (here.status === 'fulfilled') {
     localOrders.value = (here.value.orders || []).map((o: any) => ({ ...o, _local: true }))
     localNames.value = here.value.names || {}
@@ -503,6 +550,7 @@ async function loadNetwork() {
   else netErr.value = why(peers.reason)
   netLoading.value = false
 }
+watch(() => [JSON.stringify(search.value), fitsDid.value], () => { void loadNetwork(true) })
 async function loadRelayed() {
   relayedErr.value = ''
   try { relayed.value = (await guildApi.relayedWork())?.orders || [] }
@@ -533,7 +581,6 @@ async function loadMine() {
 
 /* ── §POCKETBRIDGE2 W5 — the order sheet ─────────────────── */
 const lock = usePocketLock()
-const route = useRoute()
 const orderSheet = ref<any | null>(null)
 const det = ref<{ order: any; bids: any[]; events: any[]; names?: Record<string, string | null> } | null>(null)
 const detLoading = ref(false)
@@ -714,7 +761,6 @@ function confirmed() {
 }
 
 /* ── §POCKETBRIDGE4 WS-G, 90-GD — post a task (the sheet: PocketPostSheet) ───── */
-const router = useRouter()
 const postOpen = ref(false)
 const postPrefill = ref<{ title?: string; bounty?: string; forOrg?: string }>({})
 function openPost(prefill?: { title?: string; bounty?: string; forOrg?: string }) {

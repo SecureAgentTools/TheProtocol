@@ -369,7 +369,7 @@ MEANT = {
         routers/teg_integration.py _fund_agent_from_treasury_internal TokensTransferred.memo
         routers/teg_integration.py _fx_route_1to1_2pc TokensTransferred.memo
         routers/teg_integration.py fx_route_hop TokensTransferred.memo
-        routers/teg_integration.py fx_route_sweep TokensTransferred.memo
+        routers/teg_integration.py _fx_route_sweep TokensTransferred.memo
         services/reward_funding.py _emit_leg_events TokensTransferred.memo
         services/reward_funding.py fund_reward_via_waterfall TokensTransferred.memo
         services/teg_stream_proxy.py _emit_events_safe TokensTransferred.memo
@@ -661,6 +661,7 @@ COMPUTED = {
     "leg.reason": {"contract_settle", "contract_refund"},
     "ctx.reason": {"dispute_slash", "enforcement_slash"}, "treasury_reason": {"dispute_slash", "enforcement_slash"},
     "str(detail.get('reason') or 'enforcement_slash')": {"dispute_slash", "enforcement_slash"},
+    "detail.get('reason') or ctx.reason": {"dispute_slash", "enforcement_slash"},      # a move asked again (92-CN)
     "f'treasury_{action}'": {"treasury_transfer", "treasury_sweep"}, "f'treasury_{action}_out'": {"treasury_transfer_out", "treasury_sweep_out"},
     "f'{reason}_out'": {"org_treasury_fund_out", "org_treasury_remit_out", "org_treasury_sweep_out"},
 }

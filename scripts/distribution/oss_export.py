@@ -85,6 +85,10 @@ AV_SHIP = [  # relative to the AgentVault repository
 STACK_SHIP = [  # relative to the stack repository
     "agentvault-event-store", "identity-fabric", "directory", "theprotocol-sdk", "PUBLIC_DOCS",
     "scripts/distribution", "scripts/hetzner_demo", "templates/frame-test", "sidecars",
+    # V0692 92-M6: the memory's command line, start hook and runner for a plain model; its owner needs them on their own computer
+    "scripts/memory",
+    # 93-PK: the session keeper for an owner's own computer, with its chat client, example list and tests (Apache-2.0)
+    "scripts/keeper",
     # §SOVKIT (2026-09-14: OPA, the auditor, the Directory and the CLI runner in the export): the `tp` host CLI, the
     # frame runner (the host service Frame Management provisions through) and the solo auditor the frame kit ships;
     # OPA's policies ride in identity-fabric/, the Directory in directory/, the kit's files in templates/frame-test/kit.

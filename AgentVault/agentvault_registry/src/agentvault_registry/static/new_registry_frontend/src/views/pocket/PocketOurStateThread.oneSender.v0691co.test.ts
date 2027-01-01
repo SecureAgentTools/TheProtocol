@@ -176,9 +176,11 @@ describe('91-CO one sender for everything the page posts', () => {
     // what was made for a sender and goes again (a held line, a queued one, "Send again" on a line or a file, a file of a batch),
     // and what one send is made of (its files, a long text as a document, the words), goes as `as`, that sender's token;
     // every other call as the sender the box shows. A new call belongs here AND among the tests of this file; the person's
-    // own token (`token.value`) posts nothing.
+    // own token (`token.value`) posts nothing. The one exception (92-SP3): a button of the owner's sessions writes the
+    // owner's order to the keeper, which obeys the owner's line only (`ownerToken`; PocketOurStateThread.sessions.test).
     expect(firstArguments).toEqual([
       ...Array(8).fill('as'),
+      'ownerToken',
       'receiptToken',
       ...Array(7).fill('speakingToken.value'),
     ])

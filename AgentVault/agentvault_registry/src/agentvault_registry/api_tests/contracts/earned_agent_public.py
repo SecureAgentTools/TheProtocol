@@ -53,6 +53,23 @@ def _d(x: Any) -> Dict[str, Any]:
     return x if isinstance(x, dict) else {}
 
 
+async def _may_vote(rpc: RpcCall, parse: ParseResult, bag: Any, agent: Dict[str, Any], developer_jwt: str) -> Optional[str]:
+    """V0692: the second developer's agent is given the governor role, so that a registry that enforces permissions lets it reach
+    the rule a vote or a tally by another tests (without gov.vote the permission answers first). Why it could not, else None."""
+    st, got = await _rest(bag, parse, "POST", f"/api/v1/agents/{agent['did']}/authz/roles", {"role": "governor"}, as_jwt=developer_jwt)
+    if st not in (200, 201):
+        return f"the governor role could not be given to it (HTTP {st}: {ef.said(got)})"
+    for attempt in range(6):
+        ok, may, code = await _quiet(rpc, parse, "theprotocol_whatMayIDo", {"agent_jwt": agent["agent_jwt"]}, developer_jwt)
+        perms = _d(may).get("effective_permissions") if ok else None
+        if isinstance(perms, list) and "gov.vote" in perms:
+            return None
+        if attempt < 5:
+            await asyncio.sleep(2)
+    return (f"its permissions could not be read (HTTP {code})" if not isinstance(perms, list)
+            else "it does not hold gov.vote after the grant of the governor role")
+
+
 def _ev(bag: Any) -> Any:
     return getattr(bag, "event_verifier", None)
 
@@ -225,6 +242,9 @@ def _only(*names: str) -> Tuple[Tuple[str, str], ...]:
 MALPRACTICE = "theprotocol_createMalpracticeDispute"
 NO_PARTY_OF_IT = "by another developer's agent"
 NOT_A_PARTY = "Only contract parties (client or upgrader) can file malpractice disputes"   # routers/contracts, 403
+# V0692: the tool reads the contract (GET /contracts/v2/{ref}) before it files, and that read answers 404 to who is no party of it;
+# the client's own dispute on the same number follows in the same run, so the number does name a contract
+NOT_SHOWN = "Contract not found"
 
 
 async def _malpractice_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, outcomes: Dict[str, dict], legacy_id: Any,
@@ -232,7 +252,7 @@ async def _malpractice_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, ou
     """91-MT: an agent of a second developer of the run's own, no party of the contract, files a malpractice dispute on
     it: refused for who asks, and the contract still reads agreed to its client. Returns whether the client's own dispute
     is still judged, and the disputes that agent was let file on it (the run dismisses them)."""
-    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT  # noqa: PLC0415 (90-MZ: cycle)
+    from agentvault_registry.api_tests.contracts.earned_ad_writes_own import MAY_NOT_OR_HIDDEN  # noqa: PLC0415 (90-MZ: cycle)
     t = ef.Throwaways(rpc, parse, bag, "malpractice")
     try:
         o_dev = await t.developer("malpractice-other")
@@ -246,7 +266,8 @@ async def _malpractice_by_another(rpc: RpcCall, parse: ParseResult, bag: Any, ou
         judged = await ef.by_another(rpc, parse, outcomes, MALPRACTICE,
                                      {"agent_jwt": other.get("agent_jwt", ""), "contract_id": str(legacy_id),
                                       "reason": "MCP tester: a malpractice dispute by no party of the contract"},
-                                     other, MAY_NOT, NOT_A_PARTY, still_agreed, tier="2", what=NO_PARTY_OF_IT)
+                                     other, MAY_NOT_OR_HIDDEN, (NOT_A_PARTY, NOT_SHOWN), still_agreed, tier="2",
+                                     what=NO_PARTY_OF_IT)
         stray: List[str] = []
         if not judged and other.get("did"):
             st, got = await _rest(bag, parse, "GET", f"/api/v1/disputes/agent/{other['did']}",
@@ -408,7 +429,7 @@ async def lifecycle_earned_contracts(rpc: RpcCall, parse: ParseResult, bag: Any,
                         ok2, r2 = await ef.step(rpc, parse, "theprotocol_createMalpracticeDispute", "2",
                                                 {"agent_jwt": S_jwt, "contract_id": str(legacy_id),
                                                  "reason": "MCP tester malpractice probe, withdrawn in the same run"},
-                                                bag.developer_jwt, outcomes, expect_events=["DisputeFiled"],
+                                                bag.developer_jwt, outcomes, expect_events=["ContractDisputed"],
                                                 event_verifier=_ev(bag))
                     else:
                         ef.unmeasured(outcomes, MALPRACTICE, "2",
@@ -1269,8 +1290,9 @@ async def lifecycle_earned_tally(rpc: RpcCall, parse: ParseResult, bag: Any, out
     try:
         o_dev = await t.developer("tally-other")
         o_agent = await t.agent(o_dev, "other")
+        why = o_agent.get("why") or await _may_vote(rpc, parse, bag, o_agent, o_dev["access_token"])
         other = ({"access_token": o_dev["access_token"], "agent_jwt": o_agent["agent_jwt"], "did": o_agent["did"]}
-                 if not o_agent.get("why") else {"why": o_agent["why"]})
+                 if not why else {"why": why})
         await _vote_by_another(rpc, parse, bag, outcomes, pid_arg, other, await _config(rpc, parse, bag))
         await ef.step(rpc, parse, "theprotocol_castVote", "2",
                       {"agent_jwt": bag.sentinel_jwt, "proposal_id": pid_arg, "vote_in_favor": True},

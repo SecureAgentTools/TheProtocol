@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from ..database import get_db
 from ..models import Agent, StakingDistribution, StakingRewardRecord, StakingApyConfig
 from ..security import admin_credential, get_current_actor_for_read_or_key, get_current_developer, require_admin_flag
+from ..services.one_run import one_run
 from ..services.staking_rewards_service import get_staking_rewards_service
 from ..background_tasks.staking_distributor import trigger_manual_distribution
 from ..core.staking_gate import require_staking_rewards_enabled, staking_rewards_enabled, disabled_tiers_payload  # §BAFIN
@@ -420,11 +421,17 @@ async def get_distribution_stats(
     }
 
 
+async def _the_only_lock_repair(db: Annotated[AsyncSession, Depends(get_db)]):
+    async with one_run(db, "staking.reconcile-teg-locks") as mine:
+        yield mine
+
+
 @router.post("/admin/reconcile-teg-locks")
 async def reconcile_teg_locks(
     db: Annotated[AsyncSession, Depends(get_db)],
     current_developer: Annotated[Any, Security(get_current_developer)],
     payload: Optional[Dict[str, Any]] = None,
+    mine: bool = Depends(_the_only_lock_repair),
 ):
     """§V0045 F2 repair — reconcile registry `agents.staked_balance` ↔ TEG `locked_balance`.
 
@@ -445,6 +452,9 @@ async def reconcile_teg_locks(
     payload = payload or {}
     dry_run = bool(payload.get("dry_run", True))
     release_over_locks = bool(payload.get("release_over_locks", False))
+    if not mine and not dry_run:     # 92-UK2: two runs read the same gap and both lock it up
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Another run of this repair is going, so nothing was changed: ask again when it is through")
     # §V0046 (Commander-approved): when a lock-up fails for INSUFFICIENT BALANCE the
     # compounded-but-never-locked rewards were already SPENT — that stake never truly
     # existed. write_down_unfundable=true reduces registry staked_balance by the full

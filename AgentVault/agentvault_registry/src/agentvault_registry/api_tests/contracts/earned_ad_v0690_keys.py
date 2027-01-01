@@ -39,6 +39,8 @@ _SAME = Decimal("0.000001")
 # Every tool whose input schema takes idempotency_key: the row that presses the same key twice and reads that it paid once,
 # or why no row of the MCP tester does (a test compares this with mcp/server's schemas both ways).
 KEYED: Dict[str, str] = {
+    "writeMemory": "none: a memory is written only where MEMORY_MODE is on, which no batch of the tester sets; the same key is "
+                   "pressed twice in tests/test_memory_store_92m2_db.py",   # V0692 92-M2
     "transferUnits": "row: limit: the same key twice (and idempotency: transferUnits, its concurrent and other-body rows)",
     "authorizePayment": "row: admin_effect: authorizePayment (the same request under the same key makes no second reservation)",
     "guildPostOrder": "row: v0690: guildPostOrder key: the right call",
@@ -52,6 +54,11 @@ KEYED: Dict[str, str] = {
                                       "passes; its route's key is pressed twice by hand in federation_suite/treaty/lost_run",
     "rotateFederationLicenseSelf": "none: it rotates the target registry's own federation licence, which no run may change",
     "claimLockPayouts": "none: the payout claim is retired (its route answers 404, 403 where payouts are off)",
+    # 92-UK: acts of an admin, the treasury's and the registry's enforcement among them; no row of this batch makes one
+    # twice, so each route's key is pressed twice in tests/test_units_key_92uk.py
+    **{tool: "none: an admin's act; its route's key is pressed twice in tests/test_units_key_92uk.py" for tool in (
+        "tegTreasuryIssue", "tegTreasuryReceive", "tegSystemTransfer", "tegCrossTegFund", "tegLockDirect",
+        "tegUnlockDirect", "recordAgentOffense", "slashAgent")},
 }
 
 

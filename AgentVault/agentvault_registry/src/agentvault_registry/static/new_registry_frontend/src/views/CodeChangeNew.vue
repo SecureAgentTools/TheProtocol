@@ -59,7 +59,7 @@
           <div class="ccn-pick">
             <label class="ccn-f"><span>{{ t('codeChanges.new.pathLabel', 'Add a path') }}</span>
               <div class="ccn-addrow">
-                <input v-model="typed" class="ccn-in mono" spellcheck="false" autocapitalize="off" data-testid="ccn-path-input" :placeholder="t('codeChanges.new.pathPh', 'views/GuildBoard.vue')" aria-describedby="ccn-sug" @keydown.enter.prevent="add(typed)" />
+                <input v-model="typed" class="ccn-in mono" spellcheck="false" autocapitalize="off" data-testid="ccn-path-input" :placeholder="t('codeChanges.new.pathPh', 'views/GuildDesk.vue')" aria-describedby="ccn-sug" @keydown.enter.prevent="add(typed)" />
                 <button type="button" class="ccn-btn" data-testid="ccn-add" :disabled="!typed.trim()" @click="add(typed)">{{ t('codeChanges.new.add', 'Add') }}</button>
               </div></label>
             <ul v-if="sugg.length" id="ccn-sug" class="ccn-sugg" data-testid="ccn-suggestions" :aria-label="t('codeChanges.new.suggestions', 'Paths in the console')">

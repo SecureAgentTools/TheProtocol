@@ -12,12 +12,13 @@ Auth tiers:
   developer JWT : create listing (org OWNER), declare dividend (org admin)
   admin         : approve / halt / resume / delist / global-halt / invariant
 """
+import hashlib
 import logging
 import os
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Security, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select, text  # text: IRONKEY ipo price lookup
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,7 +32,7 @@ from agentvault_registry.services import exchange_service as svc
 from agentvault_registry.services.exchange_passport import passport_enabled as _passport_enabled
 from agentvault_registry.services.promise_stop import presented_permit_id
 from agentvault_registry.services.idempotency import idempotency_lookup, idempotency_store
-from agentvault_registry.services.idempotency.cache import agent_caller, developer_caller  # D6-777
+from agentvault_registry.services.idempotency.cache import agent_caller, developer_caller, give_back_stopped, run_once  # D6-777
 from agentvault_registry.core.caller_errors import internal_detail   # V0653 (am) item 2: no exception text
 
 logger = logging.getLogger(__name__)
@@ -226,6 +227,14 @@ class ShareVoteRequest(BaseModel):
 
 class HaltRequest(BaseModel):
     halted: bool = True
+
+
+def _sent(attempt):
+    """The service marks the request's kept attempt just before its first commit, and takes the mark back where it knows that
+    nothing moved: from the mark on, a repeat of the Idempotency-Key runs nothing again."""
+    def mark(left: bool) -> None:
+        attempt.dispatched = left
+    return mark
 
 
 # ── public reads ─────────────────────────────────────────────────────────
@@ -444,32 +453,31 @@ async def declare_dividend(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     payload = {"listing": listing_ref, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.dividends", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    try:
-        d = await svc.declare_dividend(db, developer, listing_ref, _dec(body.per_share, "per_share"))
-    except svc.ExchangeError as e:
-        raise _err(e)
-    resp = {
-        "dividend_id": d.id,
-        "listing_id": d.listing_id,
-        "epoch": d.epoch,
-        "per_share": str(d.per_share),
-        "total_amount": str(d.total_amount),
-        "status": d.status,
-        "note": "settlement worker funds the pot and pays holders",
-    }
-    await idempotency_store("exchange.dividends", idempotency_key, payload, resp, principal=me)
-    # §CHATDESK C5 — the org room's receipt, post-commit, best-effort.
-    from agentvault_registry.services.org_room_events import post_dividend_receipt
-    await post_dividend_receipt(db, d)
-    return resp
+
+    async def run(attempt):
+        try:
+            d = await svc.declare_dividend(db, developer, listing_ref, _dec(body.per_share, "per_share"), mark=_sent(attempt))
+        except svc.ExchangeError as e:
+            raise _err(e)
+        resp = {
+            "dividend_id": d.id,
+            "listing_id": d.listing_id,
+            "epoch": d.epoch,
+            "per_share": str(d.per_share),
+            "total_amount": str(d.total_amount),
+            "status": d.status,
+            "note": "settlement worker funds the pot and pays holders",
+        }
+        # §CHATDESK C5 — the org room's receipt, post-commit, best-effort.
+        from agentvault_registry.services.org_room_events import post_dividend_receipt
+        await post_dividend_receipt(db, d)
+        return resp
+
+    return await run_once("exchange.dividends", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 # ── org treasury spend (org admin) — §V0113 Phase 2 ──────────────────────
@@ -500,6 +508,7 @@ async def treasury_dividend(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     """
     Declare a distribution on the organization's listing named by (org_id, symbol). The service checks that the
@@ -511,30 +520,28 @@ async def treasury_dividend(
     """
     payload = {"org_id": org_id, "symbol": symbol, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.dividends", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    listing = await _resolve_org_listing(db, org_id, symbol)
-    try:
-        d = await svc.declare_dividend(db, developer, listing.id, _dec(body.per_share, "per_share"))
-    except svc.ExchangeError as e:
-        raise _err(e)
-    resp = {
-        "dividend_id": d.id,
-        "listing_id": d.listing_id,
-        "epoch": d.epoch,
-        "per_share": str(d.per_share),
-        "total_amount": str(d.total_amount),
-        "status": d.status,
-        "note": "settlement worker funds the pot and pays holders",
-    }
-    await idempotency_store("exchange.dividends", idempotency_key, payload, resp, principal=me)
-    # §CHATDESK C5 — the org room's receipt, post-commit, best-effort.
-    from agentvault_registry.services.org_room_events import post_dividend_receipt
-    await post_dividend_receipt(db, d)
-    return resp
+
+    async def run(attempt):
+        listing = await _resolve_org_listing(db, org_id, symbol)
+        try:
+            d = await svc.declare_dividend(db, developer, listing.id, _dec(body.per_share, "per_share"), mark=_sent(attempt))
+        except svc.ExchangeError as e:
+            raise _err(e)
+        resp = {
+            "dividend_id": d.id,
+            "listing_id": d.listing_id,
+            "epoch": d.epoch,
+            "per_share": str(d.per_share),
+            "total_amount": str(d.total_amount),
+            "status": d.status,
+            "note": "settlement worker funds the pot and pays holders",
+        }
+        # §CHATDESK C5 — the org room's receipt, post-commit, best-effort.
+        from agentvault_registry.services.org_room_events import post_dividend_receipt
+        await post_dividend_receipt(db, d)
+        return resp
+
+    return await run_once("exchange.dividends", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 @router.post("/organizations/{org_id}/treasury/{symbol}/buy", summary="Treasury buy: the organization buys its own points (org admin)")
@@ -548,22 +555,21 @@ async def treasury_buyback(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     payload = {"org_id": org_id, "symbol": symbol, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.treasury_buyback", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    try:
-        resp = await svc.treasury_buyback(
-            db, org_id, symbol, body.qty, _dec(body.limit_price, "limit_price"), developer
-        )
-    except svc.ExchangeError as e:
-        raise _err(e)
-    await idempotency_store("exchange.treasury_buyback", idempotency_key, payload, resp, principal=me)
-    return resp
+
+    async def run(attempt):
+        try:
+            resp = await svc.treasury_buyback(
+                db, org_id, symbol, body.qty, _dec(body.limit_price, "limit_price"), developer, mark=_sent(attempt)
+            )
+        except svc.ExchangeError as e:
+            raise _err(e)
+        return resp
+
+    return await run_once("exchange.treasury_buyback", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 @router.post("/organizations/{org_id}/treasury/{symbol}/transfer", summary="Treasury: transfer/grant (org admin)")
@@ -576,24 +582,27 @@ async def treasury_transfer(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     payload = {"org_id": org_id, "symbol": symbol, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.treasury_transfer", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    try:
-        resp = await svc.treasury_move(
-            db, org_id, symbol, body.dest_did, _dec(body.amount, "amount"), "transfer",
-            developer, reserve_floor=_dec(body.reserve_floor or "0", "reserve_floor"),
-            idempotency_key=idempotency_key,
-        )
-    except svc.ExchangeError as e:
-        raise _err(e)
-    await idempotency_store("exchange.treasury_transfer", idempotency_key, payload, resp, principal=me)
-    return resp
+
+    async def run(attempt):
+        try:
+            resp = await svc.treasury_move(
+                db, org_id, symbol, body.dest_did, _dec(body.amount, "amount"), "transfer",
+                developer, reserve_floor=_dec(body.reserve_floor or "0", "reserve_floor"),
+                idempotency_key=idempotency_key,
+            )
+        except svc.ExchangeError as e:
+            raise _err(e)
+        return resp
+
+    # 92-UK2: never marked: the ledger keeps the key of both legs, so an error gives the key back and the same key goes on
+    # where it was; an attempt that stopped without an answer is given back for the same reason
+    if idempotency_key:
+        await give_back_stopped("exchange.treasury_transfer", idempotency_key, (me,), (payload,))
+    return await run_once("exchange.treasury_transfer", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 @router.post("/organizations/{org_id}/treasury/{from_symbol}/sweep", summary="Treasury: sweep to a sibling listing (org admin)")
@@ -606,23 +615,26 @@ async def treasury_sweep(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     payload = {"org_id": org_id, "from_symbol": from_symbol, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.treasury_sweep", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    try:
-        resp = await svc.treasury_sweep(
-            db, org_id, from_symbol, body.to_symbol, _dec(body.amount, "amount"), developer,
-            idempotency_key=idempotency_key,
-        )
-    except svc.ExchangeError as e:
-        raise _err(e)
-    await idempotency_store("exchange.treasury_sweep", idempotency_key, payload, resp, principal=me)
-    return resp
+
+    async def run(attempt):
+        try:
+            resp = await svc.treasury_sweep(
+                db, org_id, from_symbol, body.to_symbol, _dec(body.amount, "amount"), developer,
+                idempotency_key=idempotency_key,
+            )
+        except svc.ExchangeError as e:
+            raise _err(e)
+        return resp
+
+    # 92-UK2: never marked: the ledger keeps the key of both legs, so an error gives the key back and the same key goes on
+    # where it was; an attempt that stopped without an answer is given back for the same reason
+    if idempotency_key:
+        await give_back_stopped("exchange.treasury_sweep", idempotency_key, (me,), (payload,))
+    return await run_once("exchange.treasury_sweep", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 @router.post("/organizations/{org_id}/treasury/{symbol}/refloat", summary="Treasury: re-release points to the market (org admin)")
@@ -666,25 +678,25 @@ async def treasury_sell(
     developer: Developer = Security(get_current_developer),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     payload = {"org_id": org_id, "symbol": symbol, **body.model_dump()}
     me = developer_caller(developer.id)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.treasury_sell", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    try:
-        resp = await svc.treasury_sell(
-            db, org_id, symbol, body.qty, developer,
-            order_type=body.order_type,
-            limit_price=_dec(body.limit_price, "limit_price") if body.limit_price else None,
-            min_retained=body.min_retained or 0,
-        )
-    except svc.ExchangeError as e:
-        raise _err(e)
-    await idempotency_store("exchange.treasury_sell", idempotency_key, payload, resp, principal=me)
-    return resp
+
+    async def run(attempt):
+        try:
+            resp = await svc.treasury_sell(
+                db, org_id, symbol, body.qty, developer,
+                order_type=body.order_type,
+                limit_price=_dec(body.limit_price, "limit_price") if body.limit_price else None,
+                min_retained=body.min_retained or 0,
+                mark=_sent(attempt),
+            )
+        except svc.ExchangeError as e:
+            raise _err(e)
+        return resp
+
+    return await run_once("exchange.treasury_sell", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 @router.put("/organizations/{org_id}/treasury/{symbol}/mm", summary="Treasury: configure market-maker (org admin)")
@@ -1178,6 +1190,7 @@ async def ipo_buy(
     current_agent: Agent = Security(require_agent_permission("exchange.ipo")),
     db: AsyncSession = Depends(get_db),
     idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    response: Response = None,
 ):
     # V0680 80-RC: the regulated act is named exchange.launch, but the IRONKEY permission above and the idempotency scope below keep
     # the name exchange.ipo. The permission sits in stored grants and in signed capability caveats (the console labels it a launch,
@@ -1188,30 +1201,28 @@ async def ipo_buy(
     await _juris.check_jurisdiction(db, "exchange", actor=current_agent.did)
     payload = {"listing": listing_ref, **body.model_dump()}
     me = agent_caller(current_agent.did)   # D6-777: the key is this caller's
-    cached, err = await idempotency_lookup("exchange.ipo", idempotency_key, payload, principal=me)
-    if err:
-        raise HTTPException(status_code=422, detail=err)
-    if cached is not None:
-        return cached
-    # IRONKEY L2 spend gate (pre-escrow, Δ-safe): asked by the service with the very amount it moves and the listing's
-    # treasury, however the listing was spelled (89-LH)
-    async def _admit(amount: Decimal, treasury_did: Optional[str]):
-        return await enforce_agent_spend(db, current_agent.did, amount, currency=frame_currency(),
-                                         counterparty_did=treasury_did or NO_COUNTERPARTY, same_registry=True, request=request)
-    await _permit_trades(db, request, listing_ref)
-    try:
-        p = await svc.ipo_buy(db, current_agent.did, listing_ref, body.qty, admit=_admit)
-    except svc.ExchangeError as e:
-        raise _err(e)
-    resp = {
-        "purchase_id": p.id,
-        "status": p.status,
-        "qty": p.qty,
-        "amount": str(p.amount),
-        "note": "proceeds settle to the org treasury via the worker" if p.status != "funding" else svc.DEPOSIT_IN_FLIGHT,
-    }
-    await idempotency_store("exchange.ipo", idempotency_key, payload, resp, principal=me)
-    return resp
+
+    async def run(attempt):
+        # IRONKEY L2 spend gate (pre-escrow, Δ-safe): asked by the service with the very amount it moves and the listing's
+        # treasury, however the listing was spelled (89-LH)
+        async def _admit(amount: Decimal, treasury_did: Optional[str]):
+            return await enforce_agent_spend(db, current_agent.did, amount, currency=frame_currency(),
+                                             counterparty_did=treasury_did or NO_COUNTERPARTY, same_registry=True, request=request)
+        await _permit_trades(db, request, listing_ref)
+        try:
+            p = await svc.ipo_buy(db, current_agent.did, listing_ref, body.qty, admit=_admit, mark=_sent(attempt))
+        except svc.ExchangeError as e:
+            raise _err(e)
+        resp = {
+            "purchase_id": p.id,
+            "status": p.status,
+            "qty": p.qty,
+            "amount": str(p.amount),
+            "note": "proceeds settle to the org treasury via the worker" if p.status != "funding" else svc.DEPOSIT_IN_FLIGHT,
+        }
+        return resp
+
+    return await run_once("exchange.ipo", idempotency_key, payload, principal=me, run=run, response=response)
 
 
 # ── admin surface ────────────────────────────────────────────────────────
@@ -2155,10 +2166,31 @@ async def passport_place_order(
     request: Request,
     current_agent: Agent = Security(require_agent_permission("exchange.trade")),
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """①  relay the order to the foreign AGORA market over federation mTLS (home-vouched)
     ②  fund that market's gateway via /teg/send (auto-FX cross-frame)
-    ③  notify that market; its sweeper opens the order on arrival."""
+    ③  notify that market; its sweeper opens the order on arrival.
+
+    With an `Idempotency-Key` header, a repeat of the same order answers the first result: no second order, no second send.
+    """
+    from agentvault_registry.services.idempotency.cache import agent_caller, run_once
+    from agentvault_registry.services.payout_outcome import error_moved_nothing
+
+    return await run_once("exchange.passport_order", idempotency_key, body.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response,
+                          run=lambda attempt: _passport_order(body, request, current_agent, db, attempt),
+                          error_moved_nothing=error_moved_nothing)
+
+
+def _passed_on(code: int) -> int:
+    """92-UK2: the status a refusal of the market, or of our own send, goes on with: a 4xx as it is. A 401 (between the registries it is no
+    sign-in of this caller) and a 408 (nobody knows) stay a 502, as does everything else."""
+    return code if 400 <= code < 500 and code not in (401, 408) else 502
+
+
+async def _passport_order(body, request, current_agent, db, attempt):
     if not _passport_enabled():
         raise HTTPException(status_code=503, detail="AGORA Passport disabled on this registry")
     from agentvault_registry.services import exchange_passport as passport
@@ -2181,6 +2213,10 @@ async def passport_place_order(
     funding_mode = passport.funding_mode()
     relay: Dict[str, Any] = {"agent_did": current_agent.did, "listing": body.listing, "side": body.side,
                              "qty": body.qty, "price": body.price, "dev_card": dev_card_env}
+    if attempt.key:
+        # 92-UK2: a relay whose answer was lost gives the key back and is made again; the venue knows it by this name
+        named = json.dumps([current_agent.did, attempt.key, body.model_dump(mode="json")], sort_keys=True)
+        relay["order_ref"] = hashlib.sha256(named.encode()).hexdigest()[:24]
     if funding_mode != "off" and body.side == "buy":
         # 89-PF: a walletless subagent's funding send is spent from its holder's purse (the same resolution /teg/send makes), so the units
         # reach the venue's gateway from the holder. The relay names the holder, and only then: an agent that pays for itself sends no key.
@@ -2188,6 +2224,8 @@ async def passport_place_order(
         _purse, _purse_did = await resolve_spend_purse_agent(db, current_agent, request, record=False)
         if _purse_did and _purse_did != current_agent.did:
             relay["payer_did"] = _purse_did
+    if body.side == "sell":
+        attempt.mark_dispatched()      # a sell trades as soon as the venue has it
     try:
         code, venue = await passport.peer_request(
             db, body.venue_registry, "POST", "/api/v1/federation/agora-order", relay,
@@ -2195,7 +2233,10 @@ async def passport_place_order(
     except svc.ExchangeError as e:
         raise _err(e)
     if code != 200:
-        raise HTTPException(status_code=502, detail=f"the foreign AGORA market rejected the order relay (HTTP {code}): {str(venue)[:200]}")
+        if 400 <= code < 500 and code != 408:
+            attempt.dispatched = False     # the venue refused the order: nothing was sold, nothing sent
+        raise HTTPException(status_code=_passed_on(code),
+                            detail=f"the foreign AGORA market rejected the order relay (HTTP {code}): {str(venue)[:200]}")
 
     if body.side == "sell":
         # §2026-06-20 PASSPORT SELL (bidirectional): NO home-side funding — the agent sold
@@ -2353,6 +2394,10 @@ async def passport_place_order(
                 send_amount = approved
                 break
 
+    from agentvault_registry.services.payout_outcome import (NO_FUNDS_MOVED, OUTCOME_UNKNOWN, answer_moved_nothing, failed_message,
+                                                             never_sent)
+    _fund_headers["Idempotency-Key"] = f"agora-fund:{venue['order_id']}"     # 92-UK2: one order is funded once
+    attempt.mark_dispatched()          # from here units may move; the venue's order alone moves none
     try:
         async with _hx2.AsyncClient() as c:
             sr = await c.post(
@@ -2363,11 +2408,18 @@ async def passport_place_order(
                 timeout=60.0,
             )
     except Exception as e:
-        raise HTTPException(status_code=502, detail=internal_detail(e, 'funding send failed', logger))
+        if never_sent(e):
+            attempt.dispatched = False
+            raise HTTPException(status_code=502, detail=f"{internal_detail(e, 'funding send failed', logger)} {NO_FUNDS_MOVED}")
+        raise HTTPException(status_code=502, detail=f"{internal_detail(e, 'funding send failed', logger)} {OUTCOME_UNKNOWN}")
     if sr.status_code not in (200, 201, 202):
-        if passport.send_definitely_refused(sr.status_code):
-            # The send was refused, so the venue order created above will never be funded: the venue cancels it while it is still funding.
-            await passport.tell_venue_send_refused(db, body.venue_registry, venue["order_id"], current_agent.did, sr.status_code)
+        if not passport.send_definitely_refused(sr):
+            # 92-UK2: nobody knows whether units left: the order stays open at the venue, the key stays here, nobody is told "refused"
+            raise HTTPException(status_code=502, detail=(f"funding send HTTP {sr.status_code} {OUTCOME_UNKNOWN}: do not send it again. "
+                                                         f"{(sr.text or '')[:200]}"))
+        # The send was refused, so the venue order created above will never be funded: the venue cancels it while it is still funding.
+        attempt.dispatched = False
+        await passport.tell_venue_send_refused(db, body.venue_registry, venue["order_id"], current_agent.did, sr.status_code)
         # Insufficient balance (the calling agent can't cover the funding leg) is a
         # client/business condition → surface a clean 402, NOT an alarming 502. The
         # downstream FX/cross-TEG path now returns 402 + "Insufficient balance…" for this.
@@ -2382,8 +2434,16 @@ async def passport_place_order(
         if sr.status_code == 402 or "insufficient balance" in _sr_txt.lower():
             raise HTTPException(status_code=402,
                                 detail=f"passport funding: insufficient balance — {_sr_txt[:200]}")
-        raise HTTPException(status_code=502, detail=f"funding send HTTP {sr.status_code}: {_sr_txt[:200]}")
+        raise HTTPException(status_code=_passed_on(sr.status_code), detail=f"funding send HTTP {sr.status_code}: {_sr_txt[:200]}")
     send_env = sr.json()
+    failed = failed_message(send_env) if isinstance(send_env, dict) else None
+    if failed is not None:     # 92-UK2: a 2xx that says "failed" is no payment
+        if not answer_moved_nothing(send_env):
+            raise HTTPException(status_code=502, detail=f"funding send failed {OUTCOME_UNKNOWN}: do not send it again. {failed[:200]}")
+        attempt.dispatched = False
+        await passport.tell_venue_send_refused(db, body.venue_registry, venue["order_id"], current_agent.did, 409,
+                                               why="the funding send failed and nothing moved")
+        raise HTTPException(status_code=409, detail=f"passport funding: the send failed, nothing moved. {failed[:200]}")
 
     try:
         await passport.peer_request(

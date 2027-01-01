@@ -12,7 +12,7 @@ const h = vi.hoisted(() => ({ route: null as any, auth: null as any, board: null
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
   h.route = reactive({ path: '/guild', fullPath: '/guild?view=network', query: {} as Record<string, string>, params: {} })
-  return { useRoute: () => h.route, RouterLink: { template: '<a :data-to="JSON.stringify(to)"><slot /></a>', props: ['to'] } }
+  return { useRoute: () => h.route, useRouter: () => ({ replace: (to: any) => { h.route.query = to.query } }), RouterLink: { template: '<a :data-to="JSON.stringify(to)"><slot /></a>', props: ['to'] } }
 })
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => h.auth }))
 vi.mock('@/composables/useCurrency', async () => {
@@ -33,6 +33,7 @@ vi.mock('@/services/api/guild', () => ({ guildApi: { relayedWork: vi.fn(async ()
 vi.mock('@/services/api/reputationBond', () => ({ reputationBondApi: { getAgentReputation: vi.fn(async () => h.bond) } }))
 
 import NetworkTasks from './NetworkTasks.vue'
+import { apiClient } from '@/services/api/client'
 import { THEIR_ORDER } from '@/services/guild/otherNetwork.fixture'
 import { hostKey } from '@/services/guild/relayedWork'
 
@@ -261,5 +262,30 @@ describe('a registry that misses one read', () => {
     h.route.query = { view: 'network', order: 'gwo_other', at: HOST }
     await flushPromises()
     expect((get('gn-price').element as HTMLInputElement).value).toBe('7')
+  })
+})
+
+describe('"Fits" on the network page (92-FN)', () => {
+  const fit = (over: Record<string, any> = {}) => ({ can: true, bid: false, refusals: [], because: [], meant_for: null, ...over })
+  it('asks for the acting agent, says what the other registry decides, and counts what the agent cannot take', async () => {
+    h.board = { orders: [row({ id: 'gwo_yes', fit: fit({ because: [{ kind: 'card', words: ['kites'] }] }) }),
+      row({ id: 'gwo_no', fit: fit({ can: false, refusals: [{ rule: 'bond', words: 'Bidding needs a posted reputation bond.' }] }) })], silent: [] }
+    const { w, get, has } = await page({ fits: '1' })
+    expect(vi.mocked(apiClient.get)).toHaveBeenCalledWith('/guild/network-board', expect.objectContaining({ params: { fits: ME } }))
+    expect(w.text()).toContain('Your card says: kites')
+    expect(w.text()).toContain('The other registry decides about the rest.')
+    expect(has('gn-row-gwo_no')).toBe(false)
+    expect(get('gn-cannot-toggle').text()).toBe('1 more that Me cannot take')
+    await get('gn-cannot-toggle').trigger('click')
+    expect(has('gn-row-gwo_no')).toBe(true)
+    expect(w.text()).toContain('Bidding needs a posted reputation bond.')
+  })
+  it('asks nothing of anybody until "Fits" is pressed', async () => {
+    h.board = { orders: [row({ id: 'gwo_yes' })], silent: [] }
+    vi.mocked(apiClient.get).mockClear()
+    const { has } = await page()
+    expect(has('gn-row-gwo_yes')).toBe(true)
+    expect(has('gn-cannot-toggle')).toBe(false)
+    for (const [url, opts] of vi.mocked(apiClient.get).mock.calls) if (url === '/guild/network-board') expect(opts).not.toHaveProperty('params')
   })
 })

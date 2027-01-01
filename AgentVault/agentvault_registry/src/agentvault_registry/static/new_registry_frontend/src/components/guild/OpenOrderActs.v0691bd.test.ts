@@ -4,6 +4,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
 
 const POSTER = 'did:theprotocol:eu.test:halden'
 const BIDDER = 'did:theprotocol:eu.test:clerk'
@@ -23,6 +24,7 @@ const order = (over: Record<string, any> = {}) => ({ id: 'gwo_1', status: 'open'
 const refused = (status: number, detail: string) => Object.assign(new Error('refused'), { response: { status, data: { detail } } })
 
 beforeEach(() => {
+  setActivePinia(createPinia())          // 92-FN: the block reads the acting agent for the offer under a first bid
   for (const k of ['changeBid', 'withdrawBid', 'raise', 'extend', 'askQuestion', 'answerQuestion', 'removeWords']) h.guild[k] = vi.fn().mockResolvedValue({ ok: true })
 })
 

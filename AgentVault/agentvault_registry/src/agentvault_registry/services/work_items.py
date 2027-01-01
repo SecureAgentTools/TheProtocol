@@ -63,6 +63,7 @@ from urllib.parse import urlparse
 from sqlalchemy import text
 
 from .contract_views import DELETED_DRAFT, HELD, PAID, checked_block      # V0689 89-CS: one definition of each (`c` is the contract)
+from agentvault_registry.services import guild_match  # 92-FN: what a list of tasks can be asked
 
 SWITCH = "WORK_ITEMS_ENABLED"
 SWITCHED_OFF = "the work-items read is switched off on this registry (WORK_ITEMS_ENABLED)"
@@ -71,7 +72,10 @@ SCOPES = ("mine", "board", "all")
 ROLES = ("payer", "provider")
 KINDS = ("order", "contract")
 REGISTRIES = ("here", "elsewhere")
-FILTERS = ("scope", "role", "kind", "state", "agent", "org", "registry", "has_test", "in_dispute")
+FILTERS = ("scope", "role", "kind", "state", "agent", "org", "registry", "has_test", "in_dispute",
+           "q", "skill", "min_amount", "max_amount", "no_bond", "sort",   # 92-FN: services/guild_match
+           "fits")                                                            # judged by the route: services/guild_fit
+ONLY_THE_BOARD = "it narrows the open tasks (scope=board)"
 PAGING = ("limit", "cursor")
 DEFAULT_LIMIT, MAX_LIMIT = 50, 100
 CURSOR_VERSION = 1
@@ -227,6 +231,20 @@ def parse_filters(params: Mapping[str, Any], *, query_keys: Iterable[str], devel
             not_applied.append({"name": "has_test", "why": ACCEPTANCE_OFF})
     if params.get("in_dispute") is not None:
         applied["in_dispute"] = bool(params["in_dispute"])
+    try:
+        asked = guild_match.ask({k: params.get(k) for k in guild_match.NAMES if k != "has_test"})
+    except guild_match.Refused as e:
+        raise WorkItemsRefusal(422, str(e).split(":", 1)[0], str(e))
+    for name, value in asked.items():
+        if scope == "board" or name == "sort":
+            applied[name] = value
+        else:
+            not_applied.append({"name": name, "why": ONLY_THE_BOARD})
+    if params.get("fits"):
+        if scope == "board":
+            applied["fits"] = params["fits"]
+        else:
+            not_applied.append({"name": "fits", "why": ONLY_THE_BOARD})
     known = set(FILTERS) | set(PAGING)
     not_applied += [{"name": k, "why": NOT_A_FILTER} for k in sorted(set(query_keys)) if k not in known]
     return applied, sorted(not_applied, key=lambda n: n["name"])
@@ -322,7 +340,7 @@ def _mine_provider() -> str:
     return (f"(w.provider_did = ANY(ARRAY({_my_dids()})) OR w.payee_did = ANY(ARRAY({_my_dids()} UNION {MY_TREASURIES})))")
 
 
-def statement(*, scope: str, applied: Mapping[str, Any], served: Mapping[str, bool], cursor: Optional[Tuple[dt.datetime, str]],
+def statement(*, scope: str, applied: Mapping[str, Any], served: Mapping[str, bool], cursor: Optional[Tuple[Any, ...]],
               limit: int, developer_id: Optional[int]) -> Tuple[Optional[str], Dict[str, Any]]:
     """The one SELECT of a page: (SQL, bound values), or (None, {}) when this registry serves neither rail. Every filter is a bound value,
     never text in the statement."""
@@ -345,7 +363,10 @@ def statement(*, scope: str, applied: Mapping[str, Any], served: Mapping[str, bo
             # both in routers/guild.py); an order still opens by its reference, as it does on the Guild
             from agentvault_registry.routers.guild import FIXTURE_TAG_PREFIX, no_fixture_tag_sql
             params["fx"] = FIXTURE_TAG_PREFIX
-            where.append("EXISTS (SELECT 1 FROM guild_work_orders f WHERE f.id = w.order_id AND " + no_fixture_tag_sql("f") + ")")
+            narrow, bound = guild_match.clauses(applied, "f")          # 92-FN: words, skill, amount, test, bond
+            params.update(bound)
+            where.append("EXISTS (SELECT 1 FROM guild_work_orders f WHERE f.id = w.order_id AND "
+                         + " AND ".join([no_fixture_tag_sql("f"), *narrow]) + ")")
     if applied.get("role") == "payer":
         where.append(f"({_mine_payer()})")
     elif applied.get("role") == "provider":
@@ -373,12 +394,14 @@ def statement(*, scope: str, applied: Mapping[str, Any], served: Mapping[str, bo
     if applied.get("_ref"):
         params["ref"] = applied["_ref"]
         where.append("(w.order_id = :ref OR w.contract_id = :ref)")
+    cols = {"created": "w.created_at", "amount": "w.amount", "due": "w.deadline", "key": "w.item_key"}
     if cursor is not None:
-        params["cursor_at"], params["cursor_key"] = cursor
-        where.append("(w.created_at, w.item_key) < (CAST(:cursor_at AS TIMESTAMPTZ), CAST(:cursor_key AS VARCHAR))")
+        behind, bound = guild_match.below(applied.get("sort"), cursor, **cols)
+        params.update(bound)
+        where.append(behind)
     sql = (f"SELECT w.*, {flags} FROM (" + " UNION ALL ".join(branches) + ") w"
            + (" WHERE " + " AND ".join(where) if where else "")
-           + " ORDER BY w.created_at DESC, w.item_key DESC LIMIT :lim")
+           + " ORDER BY " + guild_match.order_by(applied.get("sort"), **cols) + " LIMIT :lim")
     return sql, params
 
 
@@ -650,7 +673,11 @@ async def read_page(db, *, applied: Dict[str, Any], not_applied: List[Dict[str, 
                     developer_id: Optional[int]) -> Dict[str, Any]:
     """One page of work items. Raises WorkItemsRefusal for a cursor this read did not give; any failure of a read inside propagates."""
     limit = max(1, min(MAX_LIMIT, int(limit or DEFAULT_LIMIT)))
-    at = decode_cursor(cursor) if cursor else None
+    sort = applied.get("sort")
+    try:
+        at = guild_match.decode(sort, cursor) if cursor else None
+    except guild_match.Refused as e:
+        raise WorkItemsRefusal(422, "cursor", str(e))
     srv = served()
     scope = applied["scope"]
     sql, params = statement(scope=scope, applied=applied, served=srv, cursor=at, limit=limit, developer_id=developer_id)
@@ -661,7 +688,8 @@ async def read_page(db, *, applied: Dict[str, Any], not_applied: List[Dict[str, 
     return {
         "scope": scope,
         "items": items,
-        "next_cursor": encode_cursor(rows[-1]["created_at"], rows[-1]["item_key"]) if more else None,
+        "next_cursor": guild_match.encode(sort, rows[-1]["item_key"], created=rows[-1]["created_at"], amount=rows[-1]["amount"],
+                                          due=rows[-1]["deadline"]) if more else None,
         "filters": {"applied": {k: v for k, v in applied.items() if not k.startswith("_")}, "not_applied": not_applied},
         "served": srv,
     }

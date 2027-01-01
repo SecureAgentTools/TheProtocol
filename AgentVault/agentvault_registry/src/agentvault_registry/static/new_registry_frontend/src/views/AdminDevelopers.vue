@@ -48,6 +48,7 @@ interface Developer {
   last_login_at: string | null
   created_at: string
   deleted_at: string | null
+  deletion_status?: string | null   // 92-CN point 11: 'pending_deletion' or 'anonymized'
   suspended_at: string | null
   suspended_reason: string | null
   // Fix 1 (2026-04-20): granular admin flags
@@ -179,6 +180,8 @@ const showResetModal = ref(false)
 const showDisable2FAModal = ref(false)
 const showRevokeKeysModal = ref(false)
 const showDeleteModal = ref(false)
+const showAnonymizeModal = ref(false)
+const anonymizeAtOnce = ref(false)
 const showGiftProvisioningModal = ref(false)
 const giftMonths = ref(1)
 // §pass66.11 — Grant Flare Tier modal
@@ -658,6 +661,35 @@ async function confirmDelete() {
   }
 }
 
+// 92-CN point 11: what a person asked for in writing
+function openAnonymize(dev: Developer) {
+  actionTarget.value = dev
+  actionReason.value = ''
+  confirmEmail.value = ''
+  anonymizeAtOnce.value = false
+  actionValidationError.value = ''
+  showAnonymizeModal.value = true
+}
+
+async function confirmAnonymize() {
+  if (!actionTarget.value) return
+  actionValidationError.value = ''
+  actionLoading.value = true
+  try {
+    const res = await apiClient.post(`/admin/developers/${actionTarget.value.id}/anonymize`, {
+      reason: actionReason.value, confirm_email: confirmEmail.value, at_once: anonymizeAtOnce.value,
+    })
+    uiStore.showSuccess?.(t('adminDevelopersView.anonymize.button'), res.data?.message || '')
+    showAnonymizeModal.value = false
+    closeDrawer()
+    await loadDevelopers()
+  } catch (e: any) {
+    uiStore.showError?.(t('adminDevelopersView.anonymize.failed'), e.response?.data?.detail || e.message)
+  } finally {
+    actionLoading.value = false
+  }
+}
+
 // ── Helpers ─────────────────────────────────────────────────
 // §FESUITE 132 (2026-10-15): every door, confirm and toast on this page goes through here: with emails hidden (the
 // default, for a shared screen) none of them may spell a developer's email out.
@@ -982,6 +1014,10 @@ watch(() => route.query.id, (id) => {
                 </dd>
                 <dt v-if="selectedDetail.suspended_reason">{{ t('adminDevelopersView.details.suspensionReason') }}</dt>
                 <dd v-if="selectedDetail.suspended_reason">{{ selectedDetail.suspended_reason }}</dd>
+                <template v-if="selectedDetail.deletion_status">
+                  <dt>{{ t('adminDevelopersView.anonymize.state') }}</dt>
+                  <dd>{{ t(selectedDetail.deletion_status === 'anonymized' ? 'adminDevelopersView.anonymize.done' : 'adminDevelopersView.anonymize.pending') }}</dd>
+                </template>
                 <dt>{{ t('adminDevelopersView.details.deleted') }}</dt><dd>{{ selectedDetail.deleted_at ? `${shortDate(selectedDetail.deleted_at)} (${timeAgo(selectedDetail.deleted_at)})` : 'no' }}</dd>
               </dl>
             </section>
@@ -1183,6 +1219,12 @@ watch(() => route.query.id, (id) => {
               class="devs-btn devs-btn-sm devs-btn-danger"
               @click="openDelete(selectedDetail)"
             >Soft delete</button>
+            <button
+              v-if="!selectedDetail.is_admin && selectedDetail.deletion_status !== 'anonymized'"
+              class="devs-btn devs-btn-sm devs-btn-danger"
+              data-testid="anonymize-open"
+              @click="openAnonymize(selectedDetail)"
+            >{{ t('adminDevelopersView.anonymize.button') }}</button>
           </footer>
         </template>
       </aside>
@@ -1375,7 +1417,7 @@ watch(() => route.query.id, (id) => {
       <div class="devs-modal">
         <p class="devs-modal-title">// SOFT DELETE DEVELOPER</p>
         <div class="devs-warn-box">
-          <p><strong>Irreversible action</strong> — soft-deletes account, nulls PII, forces suspension. Agents become orphaned.</p>
+          <p data-testid="delete-warn">{{ t('adminDevelopersView.closeAccount.warn') }}</p>
         </div>
         <label class="devs-label">Reason * (min 20 chars)</label>
         <textarea v-model="actionReason" class="devs-input" rows="3" placeholder="Describe why this account is being deleted…"></textarea>
@@ -1391,6 +1433,35 @@ watch(() => route.query.id, (id) => {
           >
             {{ actionLoading ? 'Deleting…' : 'Soft Delete' }}
           </button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
+
+  <!-- 92-CN point 11: anonymize on the person's own request -->
+  <Teleport to="body">
+    <div v-if="showAnonymizeModal && actionTarget" class="devs-overlay" @click.self="showAnonymizeModal = false">
+      <div class="devs-modal">
+        <p class="devs-modal-title">// {{ t('adminDevelopersView.anonymize.button') }}</p>
+        <div class="devs-warn-box">
+          <p>{{ t('adminDevelopersView.anonymize.warn') }}</p>
+        </div>
+        <label class="devs-label">{{ t('adminDevelopersView.anonymize.reason') }}</label>
+        <textarea v-model="actionReason" class="devs-input" rows="3" data-testid="anonymize-reason"></textarea>
+        <label class="devs-label">
+          <input v-model="anonymizeAtOnce" type="checkbox" data-testid="anonymize-at-once" />
+          {{ t('adminDevelopersView.anonymize.atOnce') }}
+        </label>
+        <label class="devs-label">{{ t('adminDevelopersView.anonymize.confirm') }}</label>
+        <input v-model="confirmEmail" class="devs-input" data-testid="anonymize-email" :placeholder="redactEmail(actionTarget.email)" />
+        <div class="devs-modal-actions">
+          <button class="devs-btn devs-btn-ghost" @click="showAnonymizeModal = false">{{ t('adminDevelopersView.modal.cancel') }}</button>
+          <button
+            class="devs-btn devs-btn-danger"
+            data-testid="anonymize-go"
+            :disabled="actionReason.length < 20 || confirmEmail !== actionTarget.email || actionLoading"
+            @click="confirmAnonymize"
+          >{{ t('adminDevelopersView.anonymize.go') }}</button>
         </div>
       </div>
     </div>

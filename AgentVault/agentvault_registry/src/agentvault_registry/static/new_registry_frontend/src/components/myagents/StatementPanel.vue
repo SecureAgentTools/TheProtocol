@@ -178,7 +178,8 @@
               <span v-if="!counts(tx)" class="st-type-pill" :class="stateClass(tx)" :data-testid="`st-state-${tx.transaction_id}`">{{ stateLabel(tx) }}</span>
             </span>
             <span class="st-cell st-cell--party" :title="counterparty(tx)">{{ partyShown(tx) }}
-              <span v-if="tx.arrival" class="st-party-more">{{ fromWords(tx.arrival.registry, t) }}</span>
+              <span v-if="tx.arrival && (tx.arrival.registry || tx.arrival.via !== 'exchange')" class="st-party-more">{{ fromWords(tx.arrival.registry, t) }}</span>
+              <span v-if="exchangeWords(tx.arrival, t)" class="st-party-more">{{ exchangeWords(tx.arrival, t) }}</span>
               <span v-for="note in notesOf(tx)" :key="note.words" class="st-party-more" :title="note.words">
                 <router-link v-if="note.to" :to="note.to" class="st-party-link">{{ note.words }}</router-link>
                 <template v-else>{{ note.words }}</template>
@@ -214,7 +215,7 @@
 <script setup lang="ts">
 import { appLocale } from '@/services/appLocale'
 import { direction, movedBy, otherParty } from '@/utils/ledgerDirection'
-import { fromWords, noteWords, type NoteWords } from '@/utils/arrivalWords'
+import { exchangeWords, fromWords, noteWords, type NoteWords } from '@/utils/arrivalWords'
 import Icon from '@/components/Icon.vue'
 import { downloadCsv } from '@/components/common/csvExport'
 /**
@@ -514,6 +515,7 @@ function counterparty(tx: TEGTransaction): string {
   if (other.kind === 'id') return other.id
   if (other.kind === 'elsewhere') return tx.arrival ? t('arrival.payerUnnamed') : t('statement.fromElsewhere')
   if (other.kind === 'returned') return t('statement.cameBack')
+  if (other.kind === 'exchange') return t('arrival.throughExchange')
   return other.kind === 'system' ? 'system' : ''
 }
 /** An identifier is shortened for the column; a sentence is not, and nobody is shown as the column's empty mark. */
@@ -585,8 +587,14 @@ async function copyText(s: string) {
   } catch { /* expected */ }
 }
 
+/** 92-FX: the ledger's sender and note of an exchange's rows are the exchange's own, no one's words. */
+function throughExchange(tx: TEGTransaction): boolean {
+  return tx.arrival?.via === 'exchange' || (tx.transaction_type || '').toLowerCase() === 'fx_fx_swap_refund'
+}
+
 /** The saved table's sender: of an arrival its payer, empty where the answer does not name one. */
 function savedSender(tx: TEGTransaction): string {
+  if (throughExchange(tx)) return tx.arrival?.payer || ''
   const self = tx.sender_agent_id === tx.receiver_agent_id && (tx.transaction_type || '').toLowerCase() === 'cross_teg_receive'
   return (self ? tx.arrival?.payer : tx.sender_agent_id) || ''
 }
@@ -604,8 +612,11 @@ function exportCsv() {
     column('fee_amount', tx => tx.fee_amount || ''),
     column('status', tx => tx.status),
     column('transaction_id', tx => tx.transaction_id),
-    column('message', tx => (tx.attached_message || tx.arrival?.note || '').replace(/[\r\n,"]/g, ' ')),
-    column('sender_registry', tx => tx.arrival?.registry || ''),      // 91-WP: the last column, so a reader of the old ones keeps them
+    column('message', tx => ((throughExchange(tx) ? tx.arrival?.note : tx.attached_message || tx.arrival?.note) || '').replace(/[\r\n,"]/g, ' ')),
+    column('sender_registry', tx => tx.arrival?.registry || ''),      // 91-WP: new columns come last, so a reader of the old ones keeps them
+    column('sent_amount', tx => tx.arrival?.sent_amount || ''),
+    column('sent_currency', tx => tx.arrival?.sent_currency || ''),
+    column('rate', tx => tx.arrival?.rate || ''),
   ], `statement-${(props.agentDid || 'agent').slice(0, 16)}-${new Date().toISOString().slice(0, 10)}.csv`)
   uiStore.showSuccess?.('Exported', `${list.length} transactions downloaded.`)
 }

@@ -55,6 +55,11 @@ COUNTED: Dict[str, str] = {
 }
 
 NOT_MEASURED: Dict[str, str] = {
+    # V0692 92-CN
+    "adminResolveContract": "a disputed contract of the run's own is needed and no earned row makes one yet; "
+                            "tests/test_mcp_two_routes_whole_92cn.py holds what the tool sends and the route's own tests what it pays",
+    **{name: "MEMORY_MODE is off on every target the tester runs against; the effect is read in tests/test_memory_store_92m2_db.py "
+             "and tests/test_memory_routes_92m2_db.py" for name in ("startMemory", "readMemory", "writeMemory", "confirmMemory")},   # V0692 92-M2
     # V0691 91-GL
     "startLimitTest": "it moves no units: it opens the agent's own limit test, a row of agent_limit_tests whose desk is made "
                       "up and whose payments go nowhere; no live row yet, tests/test_limit_tests_91gl_db.py holds the open, "

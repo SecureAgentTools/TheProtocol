@@ -14,12 +14,12 @@ const KEYS = [
   'guildDesk.due.inD', 'guildDesk.due.overMin', 'guildDesk.due.overH', 'guildDesk.due.overD1', 'guildDesk.due.overD', 'guildDesk.emptyTab.board',
   'guildDesk.emptyTab.myWork', 'guildDesk.emptyTab.myOrders', 'guildDesk.emptyTab.contracts', 'guildDesk.emptyTab.settled', 'guildDesk.emptyTab.all',
   'guildDesk.emptyDoor.findWork', 'guildDesk.tab.board', 'guildDesk.tab.settled', 'guildDesk.tab.myWork',
-  'guildDesk.tab.all', 'guild.tab.network', 'guild.tab.inProgress',
+  'guildDesk.tab.all', 'guild.tab.network',
 ]
 const SAME_IN_BOTH = new Set(['guildDesk.tab.board'])   // "Board" is the Guild's word in the German console too
 const at = (bundle: any, key: string): unknown => key.split('.').reduce((o, k) => (o && typeof o === 'object' ? o[k] : undefined), bundle)
 const holes = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort()
-const SOURCES = ['views/GuildDesk.vue', 'views/GuildBoard.vue'].map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
+const SOURCES = ['views/GuildDesk.vue'].map((f) => readFileSync(resolve(SRC, f), 'utf8')).join('\n')
 
 describe("the Guild board's polish speaks English and German (V0679 79-GP)", () => {
   it.each(KEYS)('%s', (key) => {

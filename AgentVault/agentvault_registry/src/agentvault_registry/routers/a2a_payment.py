@@ -35,6 +35,8 @@ from agentvault_registry.security import require_agent_permission, enforce_agent
 from agentvault_registry.security import get_current_agent as signed_in_agent
 from ..event_emitter import get_event_emitter, emit_or_report
 from ..config import settings
+from ..core.federation_auth import require_peer_registry_identity
+from ..services import payee_notice
 from agentvault_registry.services import reputation_bond as _rb
 from agentvault_registry.services import enforcement_propagation as _ep  # §ENFPROP
 from agentvault_registry.services import a2a_cross_root as _xr  # V0686 86-TX: a payee on a frame of a partner root
@@ -111,6 +113,7 @@ def _get_settle_client() -> httpx.AsyncClient:
     return _settle_client
 
 router = APIRouter(prefix="/api/v1/a2a-payment", tags=["A2A Payment"])
+federation_router = APIRouter(tags=["Federation"])     # 92-CN point 7: what a payer's registry tells a payee's home
 
 # ── Constants ─────────────────────────────────────────────────────────────
 
@@ -2036,3 +2039,50 @@ async def list_my_tokens(
         )
         for t in tokens
     ]
+
+
+# ── 92-CN point 7: at the payee's home ────────────────────────────────────────────────────────────────────────────────
+
+class LapsedPayment(BaseModel):
+    token_id: str = Field(min_length=1, max_length=36)
+    amount: Optional[Decimal] = Field(None, ge=0, max_digits=30, decimal_places=6)
+    currency: Optional[str] = Field(None, max_length=16)
+
+
+class PayeeNoticeIn(BaseModel):
+    payee_did: str = Field(min_length=10, max_length=255)
+    reason: str = Field(pattern="^(expired|payer_revoked)$")
+    payments: List[LapsedPayment] = Field(min_length=1, max_length=payee_notice.PER_CALL)
+
+
+@federation_router.post(payee_notice.ROUTE[1], summary="Tell a payee's home that a payment its agent took up ran out (federation, advisory)")
+async def receive_payee_notice(body: PayeeNoticeIn, db: AsyncSession = Depends(get_db),
+                               peer_spiffe_id: str = Depends(require_peer_registry_identity)):
+    """
+    The registry of a payer tells the home of a payee on another registry that payments its agent took up ran out before
+    they were settled, or ended because the payer is revoked, and the home tells the agent's owner. A notice only: nothing
+    changes state and no units move. One line per payment.
+
+    \f
+    92-CN point 7. The caller is resolved from its SVID, never from the body; the payee must be an agent of this registry.
+    """
+    from ..services import guild_cross_root, treaty_acts
+    from ..services.contract_xframe import resolve_peer_name
+    partner = await guild_cross_root.caller(db, peer_spiffe_id, act=treaty_acts.A2A)
+    host = partner.name if partner else None
+    for identity in ((peer_spiffe_id or ""), (peer_spiffe_id or "").rstrip("/")):
+        host = host or await resolve_peer_name(db, identity)
+    if not host:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="the calling registry is not a known peer")
+    mine = (await db.execute(select(Agent.id).where(Agent.did == body.payee_did).limit(1))).scalar_one_or_none()
+    if mine is None:
+        raise HTTPException(status.HTTP_421_MISDIRECTED_REQUEST, detail="The payee is no agent of this registry")
+    new = await payee_notice.at_home(db, host, body.payee_did, body.reason, body.payments)
+    if new:
+        from ..background_tasks import a2a_payment_expiry as sweep      # the one place that words these lines
+        if body.reason == payee_notice.EXPIRED:
+            sweep._tell_expired([], [(None, body.payee_did)] * new)
+        else:
+            sweep._tell_payer_revoked([(None, None, body.payee_did)] * new)
+    logger.info("[A2APay] %d %s notice(s) from %s, %d new", len(body.payments), body.reason, host, new)
+    return {"ok": True, "heard": new}

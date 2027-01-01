@@ -439,8 +439,8 @@ class FxService {
 
   /** Admin: sweep the local @fx_router residue 1:1 to a target (Δ-safe). Throws on
    *  error so the desk surfaces it (do NOT swallow — this moves funds). */
-  async sweepRouter(toDid: string, amount: string, memo?: string): Promise<{ status: string; amount: string; credited?: string; from?: string; to?: string; tx?: string }> {
-    const r = await apiClient.post('/teg/fx/route/sweep', { to_did: toDid, amount, memo })
+  async sweepRouter(toDid: string, amount: string, memo: string | undefined, idempotencyKey: string): Promise<{ status: string; amount: string; credited?: string; from?: string; to?: string; tx?: string }> {
+    const r = await apiClient.post('/teg/fx/route/sweep', { to_did: toDid, amount, memo }, { headers: { 'Idempotency-Key': idempotencyKey } })
     return r.data
   }
 

@@ -14,6 +14,7 @@ from sqlalchemy import select, and_, or_
 
 from ..models import Agent, Dispute, Evidence
 from ..core import peer_reader, reputation_manager
+from ..services import ruling_amount
 from ..event_emitter import get_event_emitter
 import asyncio
 import uuid
@@ -683,14 +684,14 @@ async def process_compensation(
         compensation_result["reason"] = "The payment this dispute is about is its settlement"
         compensation_result["payment"] = (dispute.outcome or {}).get("money")
         return compensation_result
-    claimed = getattr(dispute, "amount_claimed", None)
-    disputed_amount = int(Decimal(str(claimed))) if claimed is not None else 0
+    # V0692 92-CN point 8: the claim as it was filed, at the ledger's scale (services/ruling_amount)
+    disputed_amount = ruling_amount.exact(getattr(dispute, "amount_claimed", None) or 0)
 
     if disputed_amount <= 0:
         compensation_result["reason"] = "No amount was claimed when the dispute was filed"
         return compensation_result
     
-    compensation_result["amount_requested"] = disputed_amount
+    compensation_result["amount_requested"] = ruling_amount.wire(disputed_amount)
     compensation_result["from_did"] = dispute.defendant_did
     compensation_result["to_did"] = dispute.complainant_did
     
@@ -717,12 +718,35 @@ async def process_compensation(
         )
 
 
+async def _ask_twice(url: str, body: Dict[str, Any], admin_key: str, key: str) -> Tuple[Any, bool]:
+    """(the ledger's last answer or None, whether it is not known what moved). V0692 92-CN, as slash_order.move_to_treasury
+    does: an answer that does not say (none, a 5xx, a 409) is asked for once more under the same key."""
+    from ..es_ssl_helper import get_httpx_verify
+    from ..services.payout_outcome import never_sent
+    answer, unknown = None, False
+    for _ in (1, 2):
+        try:
+            async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
+                answer = await client.post(url, json=body, headers={"Authorization": f"Bearer {admin_key}",
+                                                                    "Content-Type": "application/json",
+                                                                    "Idempotency-Key": key})
+        except Exception as e:  # noqa: BLE001
+            answer, unknown = None, unknown or not never_sent(e)
+            logger.error(f"[DisputeComp] {url.rsplit('/', 1)[-1]} under {key} failed: {type(e).__name__}")
+            continue
+        unknown = answer.status_code >= 500 or answer.status_code == 409
+        if not unknown:
+            break
+        logger.error(f"[DisputeComp] {url.rsplit('/', 1)[-1]} under {key} answered {answer.status_code}")
+    return answer, unknown
+
+
 async def _process_local_compensation(
     db: AsyncSession,
     dispute: Dispute,
     ruling: str,
     defendant: "Agent",
-    disputed_amount: int,
+    disputed_amount: Decimal,
     compensation_result: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
@@ -730,21 +754,29 @@ async def _process_local_compensation(
     Deducts from defendant DB, credits complainant DB, emits TokensTransferred.
     """
     from ..models import Agent
+    wire, words = ruling_amount.wire, ruling_amount.words
     actual_amount = disputed_amount
     # ROD2 (2026-07-24): slash floors at 0 — max() guards a mirror that has
     # already gone negative from legacy debt writes.
-    available_balance = max(defendant.liquid_balance or 0, 0)
+    # V0692 92-CN: the ledger's balance, as the slash order reads it: the registry's copy holds 6 places and may be rounded
+    # up, and a payment of more than the ledger holds is refused whole. Where the ledger cannot be read, the copy.
+    from ..services import slash_order
+    try:
+        available_balance = ruling_amount.exact((await slash_order.read_balances(defendant.did))[0])
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[DisputeComp] the ledger's balance could not be read for dispute #{dispute.id}: {type(e).__name__}")
+        available_balance = ruling_amount.exact(defendant.liquid_balance or 0)
 
     if available_balance <= 0:
         # ROD2: never drive a balance negative. The full amount stays owed
         # (deferred debt trail) and no money moves.
-        actual_amount = 0
+        actual_amount = Decimal(0)
         logger.warning(
             f"Defendant {dispute.defendant_did} has 0 AVT liquid balance. "
-            f"Compensation of {disputed_amount} AVT deferred — no negative-balance debt."
+            f"Compensation of {words(disputed_amount)} AVT deferred — no negative-balance debt."
         )
         compensation_result["defendant_balance_warning"] = (
-            f"Defendant had 0 {_frame_unit()}. Compensation deferred in full ({disputed_amount} {_frame_unit()} owed)."
+            f"Defendant had 0 {_frame_unit()}. Compensation deferred in full ({words(disputed_amount)} {_frame_unit()} owed)."
         )
         try:
             await reputation_manager.update_reputation(
@@ -758,26 +790,26 @@ async def _process_local_compensation(
         actual_amount = available_balance
         deferred = disputed_amount - available_balance
         compensation_result["partial"] = True
-        compensation_result["deferred_amount"] = deferred
+        compensation_result["deferred_amount"] = wire(deferred)
         logger.warning(
             f"Partial compensation for dispute #{dispute.id}: "
-            f"defendant has {available_balance} AVT of {disputed_amount} requested."
+            f"defendant has {words(available_balance)} AVT of {words(disputed_amount)} requested."
         )
         try:
             await reputation_manager.update_reputation(
                 db, dispute.defendant_did, -3,
-                f"Partial compensation for dispute #{dispute.id} ({deferred} {_frame_unit()} deferred)"
+                f"Partial compensation for dispute #{dispute.id} ({words(deferred)} {_frame_unit()} deferred)"
             )
         except Exception as e:
             logger.error(f"Failed to apply partial-compensation rep penalty: {e}")
     
-    compensation_result["amount"] = actual_amount
+    compensation_result["amount"] = wire(actual_amount)
     event_emitter = get_event_emitter()
 
     if actual_amount <= 0:
         # ROD2: nothing to move. Record the full debt trail and stop.
         compensation_result["applied"] = False
-        compensation_result["deferred_amount"] = disputed_amount
+        compensation_result["deferred_amount"] = wire(disputed_amount)
         compensation_result["reason"] = (
             "Defendant has zero balance; compensation deferred (no negative-balance debt)"
         )
@@ -788,9 +820,9 @@ async def _process_local_compensation(
                 aggregate_type="Dispute",
                 data={
                     "dispute_id": dispute.id,
-                    "deferred_amount": disputed_amount,
+                    "deferred_amount": wire(disputed_amount),
                     "paid_amount": 0,
-                    "total_owed": disputed_amount,
+                    "total_owed": wire(disputed_amount),
                     "creditor_did": dispute.complainant_did,
                     "debtor_did": dispute.defendant_did,
                 },
@@ -802,95 +834,59 @@ async def _process_local_compensation(
     # ROD1 (2026-07-24): route the money through TEG rails instead of mutating
     # the registry's liquid_balance mirror. TEG is the source of truth -- a
     # direct mirror write is silently reverted by the next balance sync and the
-    # TEG ledger never sees the move (Rule 10). Two legs, both carrying durable
-    # idempotency keys so a retried ruling replays from cache (exactly-once):
+    # TEG ledger never sees the move (Rule 10). Two legs, each under a key of
+    # this dispute, so asking a leg again moves it once:
     #   slash: defendant -> treasury    (admin/treasury/receive, ddr-slash-{id})
     #   comp:  treasury  -> complainant (admin/reward-fund,      ddr-comp-{id})
     # Balance events reach the EventStore via the TEG outbox; the old synthetic
     # defendant->complainant TokensTransferred emit is intentionally GONE -- it
     # would double-count against the outbox legs in the balance projection.
+    # V0692 92-CN: a ruling is not asked again (the dispute is closed), so each leg is asked once more here, and what the
+    # ledger did not confirm is said to be not known.
     from ..config import settings
-    from ..es_ssl_helper import get_httpx_verify
-    from decimal import Decimal
+    from ..services.slash_order import move_to_treasury
 
     teg_url = settings.TEG_API_BASE_URL.rstrip('/')
-    teg_admin_key = settings.TEG_ADMIN_API_KEY
-    slash_ok = False
     comp_ok = False
     comp_tx_id = None
+    unit = _frame_unit()
 
-    try:
-        async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
-            slash_resp = await client.post(
-                f"{teg_url}/api/v1/admin/treasury/receive",
-                json={
-                    "source_agent_id": dispute.defendant_did,
-                    # §MONEY-R15: str(float(Decimal)) truncates; the TEG takes a Decimal.
-                    "amount": str(actual_amount),
-                    "reason": "dispute_slash",
-                    "reference_id": f"ddr-{dispute.id}",
-                },
-                headers={
-                    "Authorization": f"Bearer {teg_admin_key}",
-                    "Content-Type": "application/json",
-                    "Idempotency-Key": f"ddr-slash-{dispute.id}",
-                },
-            )
-            if slash_resp.status_code in (200, 201):
-                slash_ok = True
-                _nb = slash_resp.json().get("new_source_balance")
-                if _nb is not None:
-                    defendant.liquid_balance = Decimal(str(_nb))
-            else:
-                logger.error(
-                    f"[DisputeComp] TEG slash failed ({slash_resp.status_code}) for "
-                    f"dispute #{dispute.id}: {slash_resp.text[:200]} -- no direct DB "
-                    f"fallback, TEG is source of truth."
-                )
-    except Exception as e:
-        logger.error(f"[DisputeComp] TEG slash call failed for dispute #{dispute.id}: {e}")
+    taken = await move_to_treasury(dispute.defendant_did, Decimal(words(actual_amount)), key=f"ddr-slash-{dispute.id}",
+                                   reason="dispute_slash", reference_id=f"ddr-{dispute.id}")
+    slash_ok = taken.ok
+    if taken.ok and taken.new_source_balance is not None:
+        defendant.liquid_balance = taken.new_source_balance
 
     complainant_result = await db.execute(
         select(Agent).where(Agent.did == dispute.complainant_did)
     )
     complainant = complainant_result.scalar_one_or_none()
 
+    paid, unconfirmed = Decimal(0), False
     if slash_ok:
+        answer, unconfirmed = await _ask_twice(
+            f"{teg_url}/api/v1/admin/reward-fund",
+            {
+                "target_agent_id": dispute.complainant_did,
+                # §MONEY-R15: str(float(Decimal)) truncates; the TEG takes a Decimal.
+                "amount": words(actual_amount),
+                "reason": "dispute_compensation",
+                "reference_id": f"ddr-{dispute.id}-comp",
+            },
+            settings.TEG_ADMIN_API_KEY, f"ddr-comp-{dispute.id}")
         try:
-            async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
-                comp_resp = await client.post(
-                    f"{teg_url}/api/v1/admin/reward-fund",
-                    json={
-                        "target_agent_id": dispute.complainant_did,
-                        # §MONEY-R15: str(float(Decimal)) truncates; the TEG takes a Decimal.
-                        "amount": str(actual_amount),
-                        "reason": "dispute_compensation",
-                        "reference_id": f"ddr-{dispute.id}-comp",
-                    },
-                    headers={
-                        "Authorization": f"Bearer {teg_admin_key}",
-                        "Content-Type": "application/json",
-                        "Idempotency-Key": f"ddr-comp-{dispute.id}",
-                    },
-                )
-                if comp_resp.status_code in (200, 201):
-                    comp_ok = True
-                    _cd = comp_resp.json()
-                    _legs = _cd.get("legs") or []
-                    comp_tx_id = (
-                        (_legs[0].get("transaction_id") if _legs else None)
-                        or _cd.get("transaction_id")
-                    )
-                    if complainant is not None and _cd.get("new_target_balance") is not None:
-                        complainant.liquid_balance = Decimal(str(_cd["new_target_balance"]))
-                else:
-                    logger.error(
-                        f"[DisputeComp] TEG compensation payout failed "
-                        f"({comp_resp.status_code}) for dispute #{dispute.id}: "
-                        f"{comp_resp.text[:200]}"
-                    )
-        except Exception as e:
-            logger.error(f"[DisputeComp] TEG compensation call failed for dispute #{dispute.id}: {e}")
+            body = answer.json() if answer is not None else {}
+            if answer is not None and answer.status_code in (200, 201):
+                comp_ok, paid = True, actual_amount
+                _legs = body.get("legs") or []
+                comp_tx_id = ((_legs[0].get("transaction_id") if _legs else None) or body.get("transaction_id"))
+                if complainant is not None and body.get("new_target_balance") is not None:
+                    complainant.liquid_balance = Decimal(str(body["new_target_balance"]))
+            elif answer is not None and body.get("status") == "exhausted":
+                paid = ruling_amount.exact(body.get("funded_amount") or 0)
+        except Exception as e:  # noqa: BLE001 - an answer that cannot be read says nothing
+            logger.error(f"[DisputeComp] the payout's answer for dispute #{dispute.id} could not be read: {e}")
+            unconfirmed = True
 
     await db.commit()
 
@@ -900,24 +896,37 @@ async def _process_local_compensation(
     compensation_result["teg_comp"] = comp_ok
 
     if not slash_ok:
-        compensation_result["reason"] = "TEG slash failed -- no money moved (retry the ruling to re-drive)"
+        if taken.unknown:
+            compensation_result["slash_unknown"] = True
+            compensation_result["reason"] = (
+                f"Whether the {words(actual_amount)} {unit} were taken from the defendant is not known: the ledger did not "
+                f"confirm it. The complainant was not paid. The ledger's rows under ddr-{dispute.id} show what moved."
+            )
+        else:
+            compensation_result["reason"] = (
+                "The ledger refused the slash, so nothing was taken from the defendant and the complainant was not paid."
+            )
         return compensation_result
-    if slash_ok and not comp_ok:
-        # Funds are parked in the treasury, NOT lost. A re-drive of
-        # /admin/reward-fund with Idempotency-Key ddr-comp-{id} pays exactly once.
+    if not comp_ok:
         compensation_result["comp_failed"] = True
-        compensation_result["reason"] = (
-            f"Slashed {actual_amount} {_frame_unit()} to treasury but payout failed -- funds parked "
-            f"in treasury; re-drive reward-fund with Idempotency-Key ddr-comp-{dispute.id}"
-        )
-        logger.error(
-            f"[DisputeComp] dispute #{dispute.id}: slash landed, payout FAILED -- "
-            f"{actual_amount} AVT parked in treasury (re-drive key ddr-comp-{dispute.id})"
-        )
+        parked = f"{words(actual_amount)} {unit} were taken from the defendant into the treasury"
+        if unconfirmed:
+            compensation_result["reason"] = (
+                f"{parked}; whether the complainant was paid is not known: the ledger did not confirm it. Its rows under "
+                f"ddr-{dispute.id}-comp show what was paid."
+            )
+        elif paid > 0:
+            compensation_result["reason"] = (
+                f"{parked}; {words(paid)} of the {words(actual_amount)} {unit} were paid to the complainant and the rest "
+                f"stays in the treasury."
+            )
+        else:
+            compensation_result["reason"] = f"{parked}; the payout to the complainant was refused, so nothing was paid."
+        logger.error(f"[DisputeComp] dispute #{dispute.id}: {compensation_result['reason']}")
         return compensation_result
 
     logger.info(
-        f"Local compensation complete via TEG rails: {actual_amount} AVT from "
+        f"Local compensation complete via TEG rails: {words(actual_amount)} AVT from "
         f"{dispute.defendant_did} to {dispute.complainant_did} "
         f"(dispute #{dispute.id}, tx: {comp_tx_id})"
     )
@@ -931,7 +940,7 @@ async def _process_local_compensation(
             aggregate_type="Dispute",
             data={
                 "dispute_id": dispute.id,
-                "amount": str(actual_amount),
+                "amount": words(actual_amount),
                 "from_did": dispute.defendant_did,
                 "to_did": dispute.complainant_did,
                 "ruling": ruling,
@@ -944,7 +953,7 @@ async def _process_local_compensation(
         logger.error(f"Error emitting compensation audit event for dispute #{dispute.id}: {e}")
         compensation_result["event_emitted"] = False
 
-    if compensation_result["partial"] and compensation_result["deferred_amount"] > 0:
+    if compensation_result["partial"] and ruling_amount.exact(compensation_result["deferred_amount"]) > 0:
         try:
             # D15: normalize aggregate_id="dispute:N", aggregate_type="Dispute"
             await event_emitter.emit(
@@ -954,8 +963,8 @@ async def _process_local_compensation(
                 data={
                     "dispute_id": dispute.id,
                     "deferred_amount": compensation_result["deferred_amount"],
-                    "paid_amount": actual_amount,
-                    "total_owed": disputed_amount,
+                    "paid_amount": wire(actual_amount),
+                    "total_owed": wire(disputed_amount),
                     "creditor_did": dispute.complainant_did,
                     "debtor_did": dispute.defendant_did
                 }
@@ -970,7 +979,7 @@ async def _process_cross_registry_compensation(
     db: AsyncSession,
     dispute: Dispute,
     ruling: str,
-    disputed_amount: int,
+    disputed_amount: Decimal,
     compensation_result: Dict[str, Any]
 ) -> Dict[str, Any]:
     """
@@ -999,7 +1008,7 @@ async def _process_cross_registry_compensation(
     from ..models import CrossRegistrySettlement, PeerRegistry
 
     compensation_result["cross_registry"] = True
-    compensation_result["amount"] = disputed_amount
+    compensation_result["amount"] = ruling_amount.wire(disputed_amount)
 
     event_emitter = get_event_emitter()
     # OWL25 named the origin by FEDERATION_BASE_URL, the stack's internal proxy, which no peer knows: every slash
@@ -1015,14 +1024,14 @@ async def _process_cross_registry_compensation(
             dispute_id=dispute.id,
             complainant_did=dispute.complainant_did,
             defendant_did=dispute.defendant_did,
-            amount=disputed_amount,
+            amount=ruling_amount.wire(disputed_amount),
             origin_registry_url=origin_registry_url,
             ruling=ruling
         )
         compensation_result["event_emitted"] = True
         logger.info(
             f"Emitted DisputeCompensationRequest for dispute #{dispute.id}: "
-            f"{disputed_amount} units (cross-registry, no balance effect)"
+            f"{ruling_amount.words(disputed_amount)} units (cross-registry, no balance effect)"
         )
     except Exception as e:
         logger.error(f"Failed to emit DisputeCompensationRequest: {e}")
@@ -1122,11 +1131,12 @@ async def _process_cross_registry_compensation(
             "settlement_id": settlement_id,
             "dispute_id": dispute.id,
             "ruling": ruling,
-            "amount": disputed_amount,
+            "amount": ruling_amount.wire(disputed_amount),
             "complainant_did": dispute.complainant_did,
             "defendant_did": dispute.defendant_did,
             "origin_registry_url": origin_registry_url,
-            "callback_url": settlement.callback_url
+            "callback_url": settlement.callback_url,
+            "takes_parts": True,     # V0692 92-CN: this registry reads a part of a unit in the confirmation
         }
         # V0685 85-SR: the attestations the dispute cites, for the defendant's home to check against its own records
         # (sent only when there are any, so a home that predates the field sees the request it always saw)
@@ -1137,11 +1147,10 @@ async def _process_cross_registry_compensation(
 
         try:
             async with peer_reader.client("dispute_slash_request", cls="A1", mode="row", **client_config) as client:
-                resp = await client.post(
-                    slash_endpoint,
-                    json=payload,
-                    headers={"Content-Type": "application/json"}
-                )
+                resp, asked = await ruling_amount.post_slash_request(client, slash_endpoint, payload)
+                # V0692 92-CN: a home that reads whole units only; the row says what was asked of it
+                short = "" if asked == disputed_amount else ruling_amount.whole_units_note(asked, disputed_amount)
+                settlement.error_message = short or None
                 if resp.status_code in (200, 201, 202):
                     resp_data = resp.json()
                     settlement.defendant_registry_url = peer_url
@@ -1168,7 +1177,8 @@ async def _process_cross_registry_compensation(
                     logger.warning(
                         f"Slash request to {peer_name} returned {resp.status_code}: {resp.text[:200]}"
                     )
-                    answers.append(settlement_origin.peer_answer(peer_name, resp.status_code, resp.text))
+                    answers.append(f"{peer_name}: {short}" if short and asked <= 0
+                                   else settlement_origin.peer_answer(peer_name, resp.status_code, resp.text))
                     may_pass = may_pass or not settlement_origin.is_definite_refusal(resp.status_code)
         except Exception as e:
             logger.warning(f"Failed to send slash request to {peer_name}: {e}")
@@ -1183,6 +1193,8 @@ async def _process_cross_registry_compensation(
             "When it confirms the slash, the complainant is paid here from this registry's payout funding "
             "(the fee collector, then the treasury), by a transfer: no new units are issued."
         )
+        if settlement.error_message:
+            compensation_result["reason"] += " " + settlement.error_message
         return compensation_result
 
     settlement.defendant_registry_url = ""   # no registry took the request: none may confirm it

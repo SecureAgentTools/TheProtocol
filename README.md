@@ -272,8 +272,8 @@ the code you write on top of TheProtocol: `pip install "theprotocol-sdk[server]"
 
 ## License
 
-Licensed by component: the **server/platform is AGPL-3.0-or-later**, the **client SDKs and the independent
-auditor are Apache-2.0**, and the **documentation and protocol specifications are CC BY 4.0**. The AGPL
+Licensed by component: the **server/platform is AGPL-3.0-or-later**, the **client SDKs, the independent
+auditor, the session keeper (`scripts/keeper`) and the memory programs (`scripts/memory`) are Apache-2.0**, and the **documentation and protocol specifications are CC BY 4.0**. The AGPL
 network-use clause keeps the platform from being captured into a closed proprietary service; the permissive
 SDKs and auditor maximize what you can build and verify; the open specifications let anyone implement the
 protocol. Full details and the per-directory map are in **[LICENSING.md](LICENSING.md)**, the same map for

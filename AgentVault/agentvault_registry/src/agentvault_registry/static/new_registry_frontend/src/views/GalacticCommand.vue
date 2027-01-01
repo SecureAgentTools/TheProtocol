@@ -465,10 +465,15 @@ const recentEntries = computed(() => recentKeys.value
 // AgentWorld mounts lazily (Cesium is heavy) and only when toggled. Clicks on
 // the planet emit select-registry/select-agent, which funnel into the SAME
 // handlers the star map uses — the Bridge is map-agnostic by construction.
+/** the embedded map measures on mount and on a change of the stage: nudge it once the layout settled. The page's end takes these back. */
+const layoutNudges: number[] = []
+function nudgeLayout(delays: number[]) {
+  for (const t of delays) layoutNudges.push(window.setTimeout(() => window.dispatchEvent(new Event('resize')), t))
+}
 const stageMode = ref<'galactic' | 'planetary'>((localStorage.getItem('gccStageMode') as 'galactic' | 'planetary') || 'galactic')
 watch(stageMode, (m) => {
   localStorage.setItem('gccStageMode', m)
-  for (const t of [80, 360, 900]) setTimeout(() => window.dispatchEvent(new Event('resize')), t)
+  nudgeLayout([80, 360, 900])
 })
 const AgentWorldCockpit = defineAsyncComponent(() => import('@/views/AgentWorldCesium.vue'))
 function onPlanetRegistry(reg: { id?: string; name?: string; publicUrl?: string }) {
@@ -933,7 +938,7 @@ function openCrossTegFund(entry: DirectoryEntry) {
   amountCfg.currency = entry.currency
   amountCfg.defaultReason = 'gcc_cross_teg_fund'
   amountCfg.onConfirm = ({ amount, reason }) =>
-    void run(entry.key, 'cross-teg-fund', () => crossTegFund({ target_registry: entry.key, amount, reason }), r => `${amount} → ${entry.key} (${r?.status || 'sent'})`)
+    void runKept(entry.key, 'cross-teg-fund', `fund|registry|${entry.key}|${amount}|${reason}`, k => crossTegFund({ target_registry: entry.key, amount, reason }, k), r => `${amount} → ${entry.key} (${r?.status || 'sent'})`)
   amountCfg.show = true
 }
 function openFundAgentRemote(key: string, did: string, name?: string) {
@@ -1070,7 +1075,7 @@ function onAct(a: { id: string; payload?: any }) {
       amountCfg.currency = entry.currency
       amountCfg.defaultReason = 'gcc_mint'
       amountCfg.onConfirm = ({ amount, reason }) =>
-        void run(entry.key, 'mint', () => mintTokens({ target_agent_did: did, amount, reason }),
+        void runKept(entry.key, 'mint', `mint|${entry.key}|${did}|${amount}|${reason}`, k => mintTokens({ target_agent_did: did, amount, reason }, k),
           () => `${amount} ${entry.currency} issued → ${isTreasury ? 'treasury' : did.slice(0, 18)}`)
       amountCfg.show = true
       break
@@ -1260,7 +1265,7 @@ onMounted(async () => {
   // ticker holds until BOTH settle so it joins the right stream on first dial.
   void Promise.allSettled([fetchDeployCfg(), framesApi.ensureLoaded()]).then(() => { streamsReady.value = true })
   // Embedded map measures on mount — nudge it after layout settles (Theatre pattern).
-  for (const t of [60, 320, 900]) setTimeout(() => window.dispatchEvent(new Event('resize')), t)
+  nudgeLayout([60, 320, 900])
   try {
     dir.value = await getRegistryDirectory()
     // §FEFRAME W3: one registry, two spellings (the directory's name, the manifest's key): the hub answers for both
@@ -1290,6 +1295,7 @@ function ringTick() {
   ringRaf = requestAnimationFrame(ringTick)
 }
 onBeforeUnmount(() => {
+  layoutNudges.forEach(t => clearTimeout(t))
   if (pollTimer) clearInterval(pollTimer)
   if (supplyTimer) clearInterval(supplyTimer)
   if (auditorTimer) clearInterval(auditorTimer)   // GC2-1

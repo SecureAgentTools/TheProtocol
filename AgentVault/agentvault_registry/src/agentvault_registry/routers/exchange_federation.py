@@ -31,6 +31,8 @@ class FederatedOrderRequest(BaseModel):
     qty: int = Field(..., gt=0)
     price: str = Field(..., description="decimal string (limit only)")
     dev_card: Optional[Dict[str, Any]] = Field(default=None, description="home-signed DevCard envelope (pushed consent)")
+    order_ref: Optional[str] = Field(default=None, pattern="^[0-9a-f]{8,24}$", description="92-UK2: the home registry's name for this act; "
+                                     "a relay made again under it is answered with the order the first one made")
     payer_did: Optional[str] = Field(default=None, max_length=120, description="89-PF: the account that pays for the order when it is not agent_did (a walletless subagent's holder); an account of the relaying registry")
 
 

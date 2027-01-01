@@ -118,11 +118,11 @@ const idem = () =>
 
 // ── Treasury (Model A + local-to-home) ───────────────────────────────────────
 /** Mainframe → remote registry treasury over cross-TEG mTLS (Model A). */
-export async function crossTegFund(p: { target_registry: string; amount: string; reason?: string }) {
+export async function crossTegFund(p: { target_registry: string; amount: string; reason?: string }, idempotencyKey?: string) {
   const r = await apiClient.post(
     '/teg/treasury/cross-teg-fund',
     { target_registry: p.target_registry, amount: p.amount, reason: p.reason || 'cross_teg_fund' },
-    { headers: { 'Idempotency-Key': idem() } },
+    { headers: { 'Idempotency-Key': idempotencyKey || idem() } },
   )
   return r.data
 }
@@ -250,11 +250,11 @@ export async function supplyAuditFrames(): Promise<Record<string, SupplyFrameAud
 // ── Mint (P8 — LOCAL mainframe only; registry mint-proxy emits TokensIssued) ─
 /** Mint new tokens via the local registry's mint proxy (mainframe-gated server-side;
  *  the only authorized create-from-void path — Δ-safe by construction). */
-export async function mintTokens(p: { target_agent_did: string; amount: string; reason?: string }) {
+export async function mintTokens(p: { target_agent_did: string; amount: string; reason?: string }, idempotencyKey?: string) {
   const r = await apiClient.post(
     '/teg/treasury/mint',
     { target_agent_did: p.target_agent_did, amount: p.amount, reason: p.reason || 'gcc_mint' },
-    { headers: { 'Idempotency-Key': idem() } },
+    { headers: { 'Idempotency-Key': idempotencyKey || idem() } },
   )
   return r.data
 }

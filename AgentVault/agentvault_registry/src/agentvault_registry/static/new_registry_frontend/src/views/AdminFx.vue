@@ -12,6 +12,7 @@ import { useFrames } from '@/composables/useFrames'
 import { useMultiFrameSession } from '@/stores/multiFrameSession'
 import { useAdminFrames } from '@/composables/useAdminFrames'
 import { LOCAL_FRAME } from '@/services/api/eventStoreAdmin'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 import { fxService, fetchFxConfig, type FxConfig, type FxPool, type FxSwapRow, type FxQuote, type CrossFrameAudit, type FxRate, type FxRouteRow, type FxRouteStatus, type FxRouterKeeper, type FxReserveKeeper, type FxDeadLetterRow } from '@/services/api/fx'
 import JsonViewer from '@/components/common/JsonViewer.vue'
 import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
@@ -342,12 +343,12 @@ async function doSweep() {
   if (!to || !amt) { sweepError.value = t('adminFxView.sweepValidationError'); sweepConfirm.value = false; return }
   sweeping.value = true
   try {
-    const res = await fxService.sweepRouter(to, amt)
+    const res = await keptSend('fx.sweep', JSON.stringify([to, amt]), k => fxService.sweepRouter(to, amt, undefined, k))
     sweepResult.value = { amount: res.amount, to: res.to || to, tx: res.tx }
     sweep.value.amount = ''
     void loadRouteStatus()
   } catch (e: any) {
-    sweepError.value = e?.response?.data?.detail || e?.message || t('adminFxView.sweepFailed')
+    sweepError.value = keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('adminFxView.sweepFailed'))
   } finally { sweeping.value = false; sweepConfirm.value = false }
 }
 // loadConfig is part of refresh now — a transient miss on mount self-heals on the

@@ -120,6 +120,8 @@ async def w(homes, monkeypatch):  # noqa: F811
                 door, model = G.change_bid_federated, G.FederatedBidChangeIn
             elif url.endswith("/bid/withdraw"):
                 door, model = G.withdraw_bid_federated, G.FederatedBidWithdrawIn
+            elif url.endswith("/words/withdraw"):
+                door, model = G.withdraw_words_federated, G.FederatedWordsBackIn
             else:
                 door, model = G.place_bid_federated, G.FederatedBidIn
             out = await at_eu(lambda eu: door(OID, model(**json), db=eu, peer_spiffe_id=SPIFFE["ASIA"]))

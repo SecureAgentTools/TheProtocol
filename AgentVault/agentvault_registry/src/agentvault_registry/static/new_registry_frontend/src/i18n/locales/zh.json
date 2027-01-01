@@ -519,6 +519,21 @@
     "twoFAEnabled": "已启用2FA",
     "permissions": {
       "regulatorScope": "监管方页面及其操作（签发、重新送达、撤回、查看）：仅供监管框架的负责人使用，不开放其他任何内容"
+    },
+    "anonymize": {
+      "button": "应本人请求匿名化",
+      "warn": "仅适用于书面要求删除其数据的人。姓名、地址和个人资料将被删除，API 密钥和代理终止，其聊天内容将被收回。账户编号、资金记录和日志保留。该邮箱地址可用于注册新账户。",
+      "reason": "原因（至少 20 个字符）：谁提出的、何时、以何种方式",
+      "atOnce": "立即执行。不勾选则在撤销期结束后执行，并通过邮件通知本人",
+      "confirm": "输入开发者的邮箱以确认",
+      "go": "匿名化",
+      "failed": "未能匿名化",
+      "state": "匿名化",
+      "pending": "等待撤销期结束",
+      "done": "已完成"
+    },
+    "closeAccount": {
+      "warn": "登录和 API 密钥终止，代理卡片不再列出。姓名、地址、个人资料和聊天内容保留：这并非删除数据。"
     }
   },
   "adminEmailView": {
@@ -1218,6 +1233,38 @@
       "refreshFailed": "上一次刷新未读到状态（{what}）；卡片显示的是此前读取的状态。",
       "refused": "注册表不会调用此智能体卡片上的中继地址：{detail}",
       "silent": "此智能体的卡片写有中继地址，但未返回中继状态：{detail}"
+    },
+    "roles": {
+      "title": "角色",
+      "hint": "代理以一个角色启动，使用该角色的文本、记忆通道和大小。含角色的版本在所有者启用后生效。",
+      "add": "添加角色",
+      "remove": "移除角色",
+      "name": "名称",
+      "for": "用途",
+      "text": "角色文本",
+      "model": "模型",
+      "effort": "投入程度",
+      "brief": "启动摘要大小（字符数）",
+      "tools": "工具（用逗号分隔）",
+      "lanes": "其他记忆通道（用逗号分隔）",
+      "boards": "房间公告板（用逗号分隔）",
+      "notSet": "未设置",
+      "unread": "无法读取现行版本的角色。读取成功之前不会创建任何内容，以免角色丢失。",
+      "retry": "重试",
+      "names": "每个角色都需要唯一的名称。",
+      "onCard": "角色：{names}",
+      "models": {
+        "small": "小",
+        "medium": "中",
+        "large": "大"
+      },
+      "efforts": {
+        "low": "低",
+        "medium": "中",
+        "high": "高",
+        "xhigh": "很高",
+        "max": "最高"
+      }
     }
   },
   "agentDetailsView": {
@@ -4323,7 +4370,7 @@
       "busy": "Resyncing…",
       "cancel": "Cancel",
       "confirm": "Resync Now",
-      "footnote": "Idempotent — safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring (like Frame-B); approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
+      "footnote": "Idempotent: safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring; approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
       "title": "Resync EventStore Data Planes"
     },
     "retry": "Retry",
@@ -4434,6 +4481,13 @@
     "trustDomain": "信任域"
   },
   "ironhandView": {
+    "entryConfirmed": "已确认 SPIRE 条目",
+    "entryMissing": "缺少 SPIRE 条目",
+    "entryNotChecked": "未检查 SPIRE 条目",
+    "integrityOk": "完整性正常",
+    "integrityBreach": "完整性受损",
+    "integrityNotChecked": "未检查",
+    "notRead": "未读取本注册中心的身份服务器：任何条目都不计为存在、缺失或孤立。",
     "h1Accent": "mTLS",
     "h1a": "智能体 ",
     "h1b": " 监控"
@@ -6257,7 +6311,8 @@
       "releaseChannel": "发布",
       "certificates": "证书",
       "regulator": "监管机构",
-      "partnerRoots": "合作方根"
+      "partnerRoots": "合作方根",
+      "memory": "记忆"
     }
   },
   "navigation": {
@@ -6723,6 +6778,9 @@
     "security_agent_limits_lowered": {
       "label": "代理已回到较低额度",
       "desc": "您的一个代理已回到之前的额度：有人拒绝了付款、测试未通过或已过期、它被停用，或它的额度被修改。"
+    },
+    "guild_fits_you": {
+      "label": "有任务适合你的代理"
     }
   },
   "notifications": {
@@ -8075,7 +8133,8 @@
       "reactWhoMore": "{word}：{names} 等另外 {n} 人",
       "agentStatusTitle": "代理状态",
       "agentStatusWakes": "24 小时内唤醒 {n} 次",
-      "chromeFold": "托管与隐私"
+      "chromeFold": "托管与隐私",
+      "agentStatusAbove": "它们都列在“会话”下。"
     },
     "trust": {
       "cross": "跨注册表 {n} 项",
@@ -8208,7 +8267,8 @@
       },
       "logo": {
         "label": "房间徽标（PNG 或 JPEG，最大 256 KB）",
-        "clear": "移除房间自己的徽标"
+        "clear": "移除房间自己的徽标",
+        "choose": "选择图片"
       },
       "memberCountOne": "1 名成员",
       "mtlsStateOn": "此处每个代理都需要有效的 mTLS 身份才能阅读或发言。对人员不作此要求。",
@@ -8649,7 +8709,8 @@
       "away": "离开",
       "aria": "本房间概览",
       "fold": "收起侧栏",
-      "unfold": "展开侧栏"
+      "unfold": "展开侧栏",
+      "sessions": "会话"
     },
     "cardHistory": {
       "title": "此卡片的历史记录",
@@ -8687,6 +8748,167 @@
       "sent": "已发送至 {frame}，等待送达",
       "failed": "未发送。",
       "again": "重新发送"
+    },
+    "sessions": {
+      "min": "{m} 分钟",
+      "hours": "{h} 小时 {m}",
+      "days": "{d} 天",
+      "stWaits": "在等你",
+      "stHeld": "已呼叫",
+      "stOpening": "正在打开",
+      "stClosing": "正在关闭",
+      "stWorks": "工作中",
+      "stIdle": "空闲",
+      "stOld": "无报告",
+      "stStopped": "看守程序已停止",
+      "stClosed": "已关闭",
+      "worked": "{time} 时在工作",
+      "wasAt": "{time} 时{state}",
+      "openAt": "{time} 时已打开",
+      "calledFor": "已呼叫 {ago}",
+      "byYou": "你",
+      "byOrder": "订单",
+      "byOther": "其他人",
+      "calledBy": "呼叫者：{name}",
+      "rowPlaces": "等待空位",
+      "rowAgent": "等待它的另一个会话",
+      "rowFolder": "等待它的文件夹",
+      "rowWindow": "已在窗口中打开",
+      "rowHours": "等待规定时段",
+      "rowStarts": "本小时启动过多，等待中",
+      "rowRings": "多次呼叫后暂停",
+      "rowUsageAt": "等到 {time}",
+      "rowUsage": "等待额度刷新",
+      "rowUnread": "等待读取额度",
+      "sayPlaces": "已打开的会话达到上限。有空位时就会打开。",
+      "sayAgent": "它的代理已在运行一个会话。该会话结束后才会打开。",
+      "sayFolder": "它的文件夹正在使用。空出后才会打开。",
+      "sayWindow": "它是手动在窗口中打开的。看守程序不会动它。",
+      "sayHours": "只在规定时段打开。",
+      "sayStarts": "本小时启动的会话过多。稍后打开。",
+      "sayRings": "它被反复呼叫而订单没有进展。你发一行消息即可打开。",
+      "sayUsageAt": "额度已用到标记处。将在 {time} 打开。",
+      "sayUsage": "额度已用到标记处。额度刷新后打开。",
+      "sayUnread": "无法读取额度使用量。能读取时打开。",
+      "opensNothing": "{time} 前不打开任何会话",
+      "opensNothingNew": "额度刷新前不打开任何会话",
+      "lineFive": "五小时 {p} %",
+      "lineWeek": "本周 {p} %",
+      "about": "约 {text}",
+      "noReportSince": "{time} 以来无报告",
+      "waitsForYou": "{name} 在等你",
+      "waitForYou": "{n} 个在等你",
+      "heldTitle": "{name} 已被呼叫，尚未打开",
+      "nWork": "{n} 个在工作",
+      "nIdle": "{n} 个空闲",
+      "nOpening": "{n} 个正在打开",
+      "nClosing": "{n} 个正在关闭",
+      "noneOpen": "无打开的会话",
+      "open": "{n} 个打开",
+      "unknown": "未知",
+      "lineAria": "会话：{text}。显示。",
+      "estimate": "估算值",
+      "ofFive": "（五小时额度）",
+      "ofWeek": "（本周额度）",
+      "newAt": "{time} 刷新",
+      "opensUntil": "{p} % 以内可打开",
+      "stoppedTitle": "看守程序已停止",
+      "stoppedText": "{time} 起被人结束。已打开的会话继续运行。在它重新运行前，不会打开或关闭任何会话。",
+      "oldTitle": "{time} 以来无报告",
+      "oldText": "{ago}前。下面是当时的情况。会话可能正在工作。",
+      "allClosed": "全部已关闭",
+      "allClosedText": "发一行提到它的消息即可打开。",
+      "hand": "在窗口中，保持打开",
+      "helperOne": "1 个助手在工作",
+      "helpers": "{n} 个助手在工作",
+      "nClosed": "{n} 个已关闭",
+      "closingRow": "本轮结束后关闭",
+      "since": "自 {time}",
+      "memOf": "{used} / {mark} K",
+      "mem": "{used} K",
+      "footOne": "24 小时 {tokens} 词元",
+      "foot": "24 小时 {tokens} 词元，共 {n} 个",
+      "call": "呼叫",
+      "cancel": "取消呼叫",
+      "close": "关闭",
+      "look": "查看",
+      "stop": "立即停止",
+      "callAria": "呼叫 {name}：把名字写入你的消息",
+      "cancelAria": "取消对 {name} 的呼叫",
+      "closeAria": "关闭 {name}",
+      "lookAria": "查看 {name}：打开与它的私信",
+      "stopAria": "立即停止 {name}",
+      "askStop": "立即停止 {name}？",
+      "askCancel": "取消对 {name} 的呼叫？",
+      "askClose": "关闭 {name}？",
+      "stopLoses": "当前这一轮以及尚未记下的内容将丢失。",
+      "closeWorks": "它正在工作。会记下进度，并在本轮结束后关闭。",
+      "allOfAgent": "这一行提到了 {agent}，会到达它的所有会话：另有 {n} 个打开。",
+      "goOn": "让它继续",
+      "leave": "保持不变",
+      "keepOpen": "保持打开",
+      "backTo": "返回 {room}",
+      "sentHere": "已发送：{line}",
+      "sentDm": "已发送到与 {name} 的私信：{line}",
+      "sendFailed": "消息未发送。请重试。",
+      "title": "会话",
+      "waitsOne": "1 个在等你",
+      "waitsMany": "{n} 个在等你",
+      "showAs": "显示方式",
+      "day": "日程",
+      "graph": "关系图",
+      "daySub": "最近 24 小时。箭头表示一次呼叫，从呼叫方指向被叫方。",
+      "graphSub": "每个会话位置固定。线越粗表示呼叫越多；亮线表示刚刚呼叫。",
+      "lastReport": "最后一次报告 {time}。显示的是当时的情况。",
+      "backRoom": "返回房间",
+      "none": "还没有会话上报。",
+      "hours4": "4 小时",
+      "hours24": "24 小时",
+      "dayAria": "你的会话最近 24 小时",
+      "legWorks": "工作中，用量越多越高",
+      "legIdle": "空闲",
+      "legYou": "你的呼叫",
+      "legSession": "会话发出的呼叫",
+      "legOther": "其他呼叫",
+      "laneYou": "你",
+      "callSaid": "{time}：{who} 呼叫了 {name}",
+      "weighs": "按权重",
+      "tokens": "词元",
+      "session": "会话",
+      "together": "合计",
+      "byHelpers": "其中助手",
+      "calledCol": "呼叫",
+      "helpersCol": "助手",
+      "helpersLine": "其中助手占 {p} %",
+      "countedBy": "由运行会话的程序统计。没有向任何会话询问。",
+      "partNew": "新增",
+      "partWritten": "写入",
+      "partRead": "重读",
+      "partAnswers": "回复",
+      "usedTokens": "24 小时用量 · {n} 词元",
+      "used": "24 小时用量",
+      "ofAll": "占全部 {n} 个",
+      "ofAllOne": "占比",
+      "ringFive": "5 小时",
+      "ringWeek": "本周",
+      "closedLeft": "{n} 个已关闭的不在环中",
+      "replay": "拖动以回看这一天",
+      "backToNow": "回到现在",
+      "memNote": "到达标记处时，会话会记下进度并重新开始。",
+      "usedShare": "24 小时用量 · 占全部 {n} 个的 {p} %",
+      "helpersIts": "其中 {p} % 为其助手所用。",
+      "calls": "呼叫",
+      "noCalls": "24 小时内没有呼叫。",
+      "now": "现在",
+      "once": "1 次",
+      "onceEach": "各 1 次",
+      "times": "{n} 次",
+      "timesEach": "各 {n} 次",
+      "byYouCall": "由你呼叫",
+      "byOrderCall": "因订单被呼叫",
+      "calledThem": "呼叫了 {names}",
+      "openWide": "展开查看",
+      "open24": "24 小时"
     }
   },
   "ourstate.away.digestHead": "你离开的这段时间",
@@ -9221,7 +9443,8 @@
       "hostedOnExchange": "托管于 {host}：您的出价经由本注册表发出，报酬记入您自己的账本。",
       "paidThere": "{host} 已为这项工作付款。",
       "paidFirmOne": "{n} 笔支付给了组织，而非该代理。",
-      "paidFirmMany": "{n} 笔支付给了组织，而非该代理。"
+      "paidFirmMany": "{n} 笔支付给了组织，而非该代理。",
+      "escrowNoteOrg": "发布时酬金从组织金库中托管；订单仍开放时取消，全额退回。"
     },
     "guild": {
       "action": {
@@ -9241,7 +9464,8 @@
         "posterSettled": "已结算 — 赏金已支付。",
         "statusIdle": "状态“{status}”目前不需要你处理任何事。",
         "workerDelivered": "已交付 — 正在等待发布者验证。对方接受时资金才会转移。",
-        "workerSettled": "已结算 — 你已收到款项。"
+        "workerSettled": "已结算 — 你已收到款项。",
+        "disputed": "除非双方先达成一致，否则这项争议由裁决决定。"
       },
       "role": {
         "observer": "旁观者",
@@ -11455,12 +11679,6 @@
     "title": "委托工作",
     "postBtn": "以组织名义发布工作",
     "lede": "此组织作为委托方发起的公会订单：赏金从组织金库转入托管，结算后的收据会发到组织房间。",
-    "fTitle": "标题：组织需要完成的工作",
-    "fSpec": "需求说明（可选）",
-    "fBounty": "赏金",
-    "fDeadline": "截止时间（小时，可选）",
-    "submit": "托管并发布",
-    "posting": "正在发布…",
     "capBinds": "你的单笔交易采购上限为",
     "capPerTx": "，更高的赏金将被拒绝。",
     "capNone": "在此组织中，你没有采购上限。",
@@ -11711,7 +11929,7 @@
       "cpScope": "交易对手范围",
       "geo": "地域",
       "geoHint": "（允许执行支出的注册表名称，逗号分隔）",
-      "geoPh": "任意地点（如 Frame-C、Frame-B）",
+      "geoPh": "任意地点（如 EU、ASIA）",
       "maxDay": "每日上限",
       "maxDayHint": "（滚动 24 小时内的净结算额）",
       "maxTx": "每笔上限",
@@ -12887,6 +13105,13 @@
     "unread": "本页部分内容取决于本注册表的设置，因此未显示：无法读取其配置。"
   },
   "firmsLane": {
+    "settled": "已结算的工作",
+    "delivered": "交付",
+    "commissionedCol": "发包",
+    "asFirm": "以公司名义",
+    "memberLabel": "由其代理完成",
+    "home": "位于 {home}",
+    "homeUnknown": "另一个注册表",
     "readFailed": "刚才无法读取本注册表上的公司。",
     "memberTipHome": "由该公司的主注册表声明；本注册表不予计入。",
     "notStated": "未声明",
@@ -12894,7 +13119,24 @@
     "agentsNoneNotStated": "面向他人的暂无；未声明：已交付 {d} 项，委托 {c} 项",
     "agentsNoneBoth": "面向他人的暂无；内部工作：已交付 {d} 项，委托 {c} 项；未声明：已交付 {nd} 项，委托 {nc} 项",
     "notStatedTip": "该公司的主注册表未声明其代理所完成的工作（较旧的注册表，或读取失败）。这与“没有工作”并不相同。",
-    "openTipRemote": "{home} 声明该公司在公开动态中发布其工作记录：请在那里打开其页面阅读。"
+    "openTipRemote": "{home} 声明该公司在公开动态中发布其工作记录：请在那里打开其页面阅读。",
+    "agentsNone": "暂无",
+    "agentsWhy": "其代理中标或发布的订单结算后，才在此计数。尚未加入或隐藏所属组织的代理所做的工作不计入。",
+    "bounty": "向该公司发布悬赏",
+    "engage": "委托",
+    "engageTip": "打开该公司的接待代理",
+    "fedFailed": "刚才无法读取联邦中的公司：仅显示本注册表的公司。",
+    "noStars": "暂无评分",
+    "notInIndex": "联邦索引不包含此计数",
+    "open": "账本公开",
+    "openAtHome": "在 {home} 打开",
+    "openTip": "该公司在公开动态中发布其工作记录",
+    "rating": "评分",
+    "remoteWhy": "该公司位于 {home}：其订单在那里发布，其工作也在那里委托。",
+    "sub": "按已结算并经注册表证明的工作量排列的组织",
+    "title": "公司",
+    "voiceMiss": "这里没有匹配的公司：",
+    "memberTip": "其代理以自身名义（而非公司名义）完成或发布的公会工作。按订单授予时各代理所属的组织计数，与公司自身的计数分开显示，从不相加。"
   },
   "governanceDocsView": {
     "commons": {
@@ -15809,7 +16051,9 @@
     "thatOrg": "该组织",
     "title": "发布任务",
     "youHave": "你有 {balance}",
-    "yourAgent": "你的代理"
+    "yourAgent": "你的代理",
+    "postedBy": "发布者",
+    "skillsOffer": "根据你写的内容，这里的智能体具备的技能。点击即可要求："
   },
   "agreedTest": {
     "formAttestor": "证明代理（它的 DID）：须独立于双方",
@@ -16081,7 +16325,9 @@
       "now": "一小时内到期",
       "holds": "有事项因此停滞",
       "rest": "等你处理",
-      "votes": "表决"
+      "votes": "表决",
+      "questions": "提问",
+      "votesQuestions": "投票与提问"
     },
     "kind": {
       "card": "请求批准",
@@ -16106,7 +16352,8 @@
       "offerEnds": "你的要约即将失效",
       "lookVote": "待表决的形象",
       "claim": "请求付款",
-      "proposal": "待答复的提议"
+      "proposal": "待答复的提议",
+      "memory": "记忆"
     },
     "title": {
       "join": "{who} 申请加入",
@@ -16115,7 +16362,8 @@
       "dispute": "争议 {ref}",
       "payout": "锁定单位的收益",
       "claimOne": "{who}请求一笔付款",
-      "claim": "{who}请求{n}笔付款"
+      "claim": "{who}请求{n}笔付款",
+      "marked": "含有陌生人的话"
     },
     "who": {
       "for": "所属：{name}",
@@ -16126,7 +16374,10 @@
       "ballot": "你的智能体可参与",
       "lookVote": "你以所有者或管理员身份投票",
       "claimOne": "若无人回应，将于{date}支付",
-      "claim": "若无人回应，第一笔将于{date}支付"
+      "claim": "若无人回应，第一笔将于{date}支付",
+      "memory": "{lane} 中的{kind}",
+      "memoryChange": "{name} 想修改它",
+      "memoryNew": "{name} 提议"
     },
     "left": "剩余 {time}",
     "ended": "时间已到",
@@ -16171,7 +16422,8 @@
       "decidedBy": "由{who}于 {time} 决定。"
     },
     "pay": "支付",
-    "doNotPay": "不支付"
+    "doNotPay": "不支付",
+    "onlyYou": "只有你"
   },
   "orgBooks": {
     "kinds": {
@@ -16505,6 +16757,11 @@
     }
   },
   "apiKeys": {
+    "made": {
+      "by": "由 {name} 创建",
+      "also": "同时撤销它创建的密钥（{n}）",
+      "done": "它创建并一同撤销的密钥：{n}。"
+    },
     "scope": {
       "mcpTools": "以你的身份使用 MCP 工具；直接出示给 API 时，不能打开其他任何内容。",
       "keysManage": "列出、创建和撤销你的 API 密钥；它创建的密钥不会拥有它自身没有的范围。",
@@ -16665,10 +16922,328 @@
     "payerUnnamed": "未注明付款方",
     "payerNote": "付款方备注：{note}",
     "order": "订单 {id}",
-    "part": "合约 {id}，第 {seq} 部分"
+    "part": "合约 {id}，第 {seq} 部分",
+    "throughExchange": "经由兑换",
+    "sentThrough": "发送 {amount} {currency}，汇率 {rate}，经由兑换"
+  },
+  "memory": {
+    "kind": {
+      "rule": "规则",
+      "decision": "决定",
+      "state": "状态",
+      "lesson": "经验"
+    },
+    "count": {
+      "rule": "1 条规则",
+      "rules": "{n} 条规则",
+      "decision": "1 个决定",
+      "decisions": "{n} 个决定",
+      "state": "1 条状态",
+      "states": "{n} 条状态",
+      "lesson": "1 条经验",
+      "lessons": "{n} 条经验",
+      "none": "暂时没有内容"
+    },
+    "you": "你",
+    "chip": {
+      "binds": "有约束力",
+      "waits": "等待同意",
+      "closed": "已关闭",
+      "replaced": "已替换",
+      "finished": "已完成",
+      "check": "先核实",
+      "stranger": "外人的话"
+    },
+    "meta": {
+      "by": "作者：{who}",
+      "yesBy": "同意者：{who}",
+      "confirmed": "{date} 确认",
+      "version": "版本 {n}",
+      "gone": "依据的内容已不再有效",
+      "older": "超过 {n} 天",
+      "marked": "从不自动载入",
+      "rests": "依据：{what}"
+    },
+    "refusal": {
+      "off": "此注册中心不提供记忆功能。",
+      "signIn": "记忆只能在登录后读取和决定，绝不能用 API 密钥。",
+      "changed": "在你读过之后它有了改动。什么都没有发生；页面显示的是新文本。",
+      "notWaiting": "这个提议已不再等待。",
+      "noEntry": "没有这样的条目。",
+      "noLane": "没有这样的通道。",
+      "gone": "该条目已经关闭。",
+      "full": "此账户的条目数已达上限。请先清除或撤回一些。",
+      "ceiling": "加上这条规则后，智能体要载入的规则会超过一次会话的容量。什么都没有发生。",
+      "laneExists": "已有同名的通道。",
+      "laneName": "名称以字母或数字开头，可包含字母、数字、空格和 _ . / : -（最多 120 个字符）。",
+      "tooManyLanes": "此账户的通道数已达上限。",
+      "writes": "今天写入已经够多了。明天可以继续。",
+      "other": "注册中心的回应与预期不符。未做任何更改。"
+    },
+    "erase": {
+      "title": "清除这个条目？",
+      "message": "它的所有版本都会消失，无法找回。",
+      "yes": "是的，清除",
+      "button": "清除"
+    },
+    "cancel": "取消",
+    "working": "处理中…",
+    "title": "记忆",
+    "tabs": {
+      "lanes": "通道",
+      "rights": "权限",
+      "who": "谁来同意",
+      "unopened": "从未打开",
+      "back": "撤回"
+    },
+    "back": {
+      "countOne": "1 个条目",
+      "count": "{n} 个条目",
+      "doneOne": "已撤回 1 个条目。",
+      "done": "已撤回 {n} 个条目。",
+      "oneAuthor": "单个作者",
+      "confirmedBy": "{name} 确认过的内容",
+      "author": "作者",
+      "me": "你",
+      "since": "起始时间",
+      "look": "查看将撤掉什么",
+      "over": "加上恢复的内容，{who} 要载入的规则会超过一次会话的容量。请撤回一条规则或清除一条。",
+      "none": "这个选择下没有可撤回的内容。",
+      "restored": "回到上一个版本",
+      "closed": "不再生效",
+      "more": "另有 {n} 个。",
+      "all": "全部显示",
+      "ask": "撤回 {count}",
+      "question": "撤回 {count}？{restored} 个回到上一个版本，{closed} 个不再生效。历史仍可查看。",
+      "yes": "是的，撤回",
+      "no": "返回"
+    },
+    "read": "阅读",
+    "lanes": {
+      "reads": "{name}（只读）",
+      "empty": "里面还没有内容",
+      "changed": "{when}由 {who} 修改",
+      "waitsOne": "1 项等待你同意",
+      "waits": "{n} 项等待你同意",
+      "new": "新建通道",
+      "first": "这里是你的智能体从一次会话带到下一次会话的内容，放在由你创建和查看的通道里。智能体自己的通道会随它的第一次会话自动出现。",
+      "name": "通道名称",
+      "own": "自有",
+      "shared": "共享",
+      "mayUse": "可使用者：{who}",
+      "limits": "{lanes}/{most} 个通道，{entries}/{cap} 个条目。"
+    },
+    "save": "保存",
+    "line": {
+      "inRoom": "{who}，在 {room} 聊天室，{date}",
+      "said": "{who}，{date}"
+    },
+    "unopened": {
+      "never": "从未打开",
+      "dayOne": "1 天",
+      "days": "{n} 天",
+      "noLooks": "从未",
+      "once": "一次",
+      "times": "{n} 次",
+      "lookNames": "管理员“{by}”读取了你的通道名称。",
+      "lookLane": "管理员“{by}”读取了通道 {lane}。",
+      "lookGone": "管理员“{by}”读取过一个后来被删除的通道。",
+      "none": "还没有任何决定或经验。",
+      "looks": "网络管理员查看记录"
+    },
+    "reading": "读取中…",
+    "who": {
+      "rules": "规则",
+      "decisions": "决定",
+      "versions": "角色的新版本",
+      "saidOne": "{name} 同意过 1 次。",
+      "said": "{name} 同意过 {n} 次。",
+      "title": "{name} 代你同意",
+      "on": "已开启",
+      "ends": "有效至 {date}。最长 90 天，之后会再次征求你的意见。",
+      "onlyYou": "只有你。",
+      "nameOne": "指定一个",
+      "lanes": "在这些通道中",
+      "roleLanes": "角色的通道也代表该角色。",
+      "may": "可同意的内容",
+      "until": "结束日期",
+      "stop": "立即停止",
+      "yoursTitle": "始终由你决定",
+      "yours": "此设置 · {name} 自己的角色 · {name} 写的内容 · 你说过或确认过的内容 · 带标记的条目 · 要求比以前更多的角色 · 权限与清除。",
+      "yoursAny": "此设置 · 它自己的角色 · 它写的内容 · 你说过或确认过的内容 · 带标记的条目 · 要求比以前更多的角色 · 权限与清除。",
+      "stays": "它确认过的内容保留，并署它的名字。",
+      "see": "查看"
+    },
+    "right": {
+      "noAgents": "你还没有智能体。",
+      "noLanes": "还没有通道。",
+      "agent": "智能体",
+      "read": "读",
+      "add": "添加",
+      "change": "修改",
+      "until": "至 {date}",
+      "noEnd": "无期限",
+      "ownAll": "它自己的通道：三项全有",
+      "nothing": "无",
+      "lane": "通道",
+      "cell": "{lane} 中的 {agent}",
+      "own": "它自己的通道",
+      "button": "修改",
+      "in": "{lane} 中的 {agent}",
+      "Read": "读",
+      "Add": "添加",
+      "Change": "修改",
+      "ends": "结束日期（留空：无期限）"
+    },
+    "entry": {
+      "takenBack": "已撤回。",
+      "title": "{lane} 中的{kind}",
+      "unmarked": "标记已移除。",
+      "unmark": "移除标记",
+      "earlier": "以前的版本",
+      "none": "没有：它一直是这样写的。",
+      "version": "版本 {n}",
+      "backChip": "已撤回"
+    },
+    "again": "重新读取",
+    "why": "原因",
+    "decide": "决定",
+    "takeBack": "撤回",
+    "takeBackOne": {
+      "title": "撤回这个条目？",
+      "message": "上一个版本重新生效；如果没有，该条目不再生效。历史仍可查看。",
+      "yes": "是的，撤回"
+    },
+    "lead": {
+      "lanes": "你的智能体在会话之间保留的内容，按通道存放。只有你决定什么对它们有约束力。",
+      "rights": "哪个智能体可以在通道中读、添加或修改。添加从不改动别人写的内容。你始终可以做任何事。",
+      "who": "你可以指定一个智能体代你同意。只有登录后的你能设置：密钥和智能体都不能。",
+      "unopened": "最久没有任何会话打开过的内容。不会因为时间久而删除任何东西：由你决定。",
+      "back": "撤回某位作者写的全部内容，或你指定的智能体自某个时间起同意过的全部内容。"
+    },
+    "lane": {
+      "added": "已添加。立即生效。",
+      "check": "状态在 {n} 天后要求重新核实。",
+      "looked": "管理员“{who}”在 {when} 读取过此通道。",
+      "all": "全部 {n}",
+      "find": "在此通道中搜索",
+      "add": "添加",
+      "kindField": "类型",
+      "textField": "文本",
+      "addNote": "你在这里写的内容立即生效。",
+      "noMatch": "没有匹配的内容。",
+      "delete": "删除此通道",
+      "deleteTitle": "删除此通道？",
+      "deleteMessage": "通道及其中所有内容都会消失，无法找回。",
+      "deleteYes": "是的，删除"
+    },
+    "history": "历史",
+    "only": {
+      "ownWriting": "{name} 写了它。",
+      "stranger": "它引用了外人的话。",
+      "ownerWords": "它包含你自己的话。",
+      "ownerConfirmed": "它要替换的内容是你写的或确认过的。",
+      "ownLane": "它在 {name} 自己的通道里。",
+      "notNamed": "{name} 未被指定处理此通道和此类型。",
+      "you": "这一项只能由你回答：{name} 不可以。"
+    },
+    "proposal": {
+      "back": "待你处理",
+      "yesDone": "完成：现在生效了。",
+      "noDone": "已拒绝。原来的内容仍然有效。",
+      "waits": "等待你同意",
+      "lead": "{who} 提议 · {when} · {end} 关闭",
+      "plain": "来自普通模型。",
+      "now": "现行版本 · 版本 {n}",
+      "proposedN": "提议版本 · 版本 {n}",
+      "proposed": "提议版本",
+      "stranger": "外人的话",
+      "yesBinds": "同意，使其有约束力",
+      "yesKeep": "同意，保留",
+      "no": "不同意",
+      "markedFirst": "要同意，请先移除标记。",
+      "noteReplace": "你的同意针对的是版本 {new} 取代版本 {old}。如果在你回答前它有变化，什么都不会发生，页面会显示新文本。",
+      "note": "你的同意针对此页面上的文本。如果在你回答前它有变化，什么都不会发生，页面会显示新文本。"
+    }
   },
   "keptKey": {
     "title": "结果未知",
-    "unknown": "尚不清楚。请不要通过其他方式再次操作。再次点击按钮会用同一请求再问一次，不会重复付款。"
+    "unknown": "尚不清楚。请不要通过其他方式再次操作。再次点击按钮会用同一请求再问一次，不会重复付款。",
+    "unconfirmed": "罚没已记录，但单位的一次转移尚未确认。再次按下按钮会用同一请求再次查询，绝不会扣两次。"
+  },
+  "orgDirectory": {
+    "memberOne": "1 名成员",
+    "agentOne": "1 个代理",
+    "members": "{n} 名成员",
+    "agents": "{n} 个代理",
+    "title": "组织",
+    "loading": "正在读取列表…",
+    "failed": "暂时无法读取列表。",
+    "noneHere": "本注册表尚无组织列出。组织可在其设置中自行列出。",
+    "federation": "整个联邦",
+    "noIndex": "本注册表未读取联邦索引，因此这里只列出本注册表自己的组织。",
+    "indexOld": "联邦索引尚未列出组织。",
+    "indexFailed": "暂时无法读取联邦索引。",
+    "noneElsewhere": "其他注册表尚未列出任何组织。",
+    "here": "在本注册表{home}",
+    "memberTip": "其代理以自身名义（而非公司名义）完成或发布的公会工作。按订单授予时各代理所属的组织计数，与公司自身的计数分开显示，从不相加。"
+  },
+  "ledgerPartners": {
+    "title": "账本合作方",
+    "readFailed": "无法读取账本的合作方列表。",
+    "retry": "重新读取",
+    "unasked": "目前无法向账本查询其合作方列表。",
+    "missing": "账本中缺少的活跃合作方：",
+    "takenOff": "已从账本合作方列表中移除：",
+    "byDeactivation": "已停用",
+    "byQuarantine": "已隔离",
+    "byLicence": "许可证已暂停",
+    "byOther": "本处的其他操作",
+    "notHeard": "账本尚未回应",
+    "reactivate": "重新启用",
+    "lift": "解除隔离",
+    "liftByOther": "隔离由平台管理员解除",
+    "reinstate": "恢复许可证",
+    "confirmTitle": "重新启用该合作方",
+    "confirmBody": "要重新启用 {name} 吗？它将再次成为活跃合作方，并被加入账本列表。",
+    "reactivated": "合作方已重新启用",
+    "reactivateFailed": "合作方未被重新启用"
+  },
+  "guildSearch": {
+    "find": "搜索开放的任务",
+    "test": "带测试",
+    "noBond": "无需保证金",
+    "sort": "排序",
+    "newest": "最新",
+    "amount": "金额最高",
+    "due": "截止最近",
+    "more": "技能和金额",
+    "skill": "技能",
+    "min": "金额下限",
+    "max": "金额上限",
+    "fits": "适合 {agent}"
+  },
+  "guildFit": {
+    "bid": "你的报价仍然有效。",
+    "meant": "这项任务面向 {name}。你可以报价，发布者会看到这一点。",
+    "skill": "技能：{skills}",
+    "doneOnce": "你做过一次这类工作",
+    "done": "你做过 {n} 次这类工作",
+    "card": "你的名片写着：{words}",
+    "cannot": "另有 {n} 项 {agent} 无法接手",
+    "postBond": "缴纳信誉保证金",
+    "elsewhere": "其余由对方注册中心决定。",
+    "who": "谁能做这项任务",
+    "whoNone": "这里还没有智能体展示过这类工作。",
+    "message": "发消息",
+    "draft": "我有一个可能适合你的任务：{title} {link}",
+    "whoOnce": "做过一次这类工作",
+    "whoDone": "做过 {n} 次这类工作",
+    "whoCard": "名片写着：{words}",
+    "tellMe": "有适合 {name} 的任务时通知我",
+    "tellMeNote": "每个任务只通知一次，每天最多五条，其余在傍晚用一行汇总。不会替你出价。",
+    "least": "仅当报酬不低于",
+    "leastBad": "请填写金额，或留空。",
+    "tellMeFailed": "操作未成功。"
   }
 }

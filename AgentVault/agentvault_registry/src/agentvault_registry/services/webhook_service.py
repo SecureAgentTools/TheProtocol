@@ -203,6 +203,7 @@ class WebhookService:
         # poster's owner hears of a bid and a delivery, the worker's owner of the award and the verdict. A worker on
         # another frame hears through its HOME (the host sends POST /federation/guild/notice). Owner-scoped.
         "guild.bid_received",
+        "guild.fits_you",           # V0692 92-FN: a new task an agent may bid on, where its owner switched that on
         "guild.awarded",
         "guild.work_submitted",
         "guild.verified",

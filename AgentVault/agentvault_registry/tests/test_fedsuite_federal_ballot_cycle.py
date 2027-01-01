@@ -24,8 +24,9 @@ HOME_NAME = "Sandbox Beta"
 class _Script:
     """A rig's REST and MCP answers, by (method, endpoint prefix, label); every call is recorded."""
 
-    def __init__(self, *, mode=True, open_=None, cast=None, tally=None, can_vote=True, elevate_ballot=True):
+    def __init__(self, *, mode=True, open_=None, cast=None, tally=None, can_vote=True, elevate_ballot=True, home_cast=None):
         self.calls = []
+        self.home_casts = list(home_cast or [])
         self.mode, self.open_ = mode, open_ or []
         self.cast = cast or (201, {"recorded": True, "choice": "for",
                                    "basis": {"mode": "members", "voters": 1, "points_for": 10.0, "points_against": 0.0}})
@@ -46,8 +47,10 @@ class _Script:
                 hosts.append({"host": HOME_NAME, "name": HOME_NAME, "proposals": self.open_, "error": None})
             return 200, {"ballot_mode": self.mode, "hosts": hosts}
         if endpoint == "/api/v1/admin/federation/ballots" and label == "sandbox-A-admin":
-            return self.cast
+            return self.cast.pop(0) if isinstance(self.cast, list) else self.cast
         if endpoint == "/api/v1/admin/federation/ballots" and label == "sandbox-B-admin":
+            if self.home_casts:
+                return self.home_casts.pop(0)
             return 201, {"recorded": True, "host": "self", "choice": "for", "basis": {"mode": "operator"}}
         if endpoint.endswith("/tally"):
             return self.tally
@@ -368,3 +371,33 @@ async def test_a_standing_target_is_neither_raised_through_the_tool_nor_vetoed(s
     r = await _run()
     assert r.passed and sc.vetoes == [] and not [c for c in sc.calls if c[0] == "MCPARGS"]
     assert len(sc.asked("/federation/propose")) == 1
+
+
+NO_MEMBERS = (422, {"error": "choice_required", "message": "this registry has no members: the operator's choice is the ballot"})
+AS_OPERATOR = (201, {"recorded": True, "choice": "for", "basis": {"mode": "operator"}})
+
+
+async def test_a_peer_that_counts_by_members_and_has_none_casts_its_operators_choice(script):
+    sc = script(open_=[_open()], cast=[NO_MEMBERS, AS_OPERATOR])
+    r = await _run()
+    assert r.passed, r.failure_detail
+    first, second = [c for c in sc.calls if c[1] == "/api/v1/admin/federation/ballots" and c[2] == "sandbox-A-admin"]
+    assert '"choice"' not in first[3] and '"choice": "for"' in second[3]
+
+
+async def test_a_home_that_counts_by_members_and_has_none_casts_its_operators_choice(script, monkeypatch):
+    sc = script(open_=[_open()], home_cast=[NO_MEMBERS, AS_OPERATOR])
+
+    async def _switches(rig, label):
+        return {"governance_weight_mode": "member"}
+    monkeypatch.setattr(drv, "target_switches", _switches)
+    r = await _run()
+    assert r.passed, r.failure_detail
+    home = [c for c in sc.calls if c[1] == "/api/v1/admin/federation/ballots" and c[2] == "sandbox-B-admin"]
+    assert len(home) == 2 and '"choice": "for"' in home[1][3]
+
+
+async def test_any_other_422_is_still_a_refused_ballot(script):
+    script(open_=[_open()], cast=[(422, {"error": "bad_host", "message": "no"}), AS_OPERATOR])
+    r = await _run()
+    assert not r.passed and "ballot" in r.failure_detail and "refused" in r.failure_detail

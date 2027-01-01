@@ -13,6 +13,7 @@ from ...core.secure_config import get_settings
 from ...core.structured_logging import get_logger, LogContext, log_performance, log_transaction
 from ...core.error_handling import TEGException, ErrorCode
 from ...core.idempotency import IdempotencyService, idempotent_issuance_params
+from ...core import move_ids
 from ...database.db_session import get_db
 from ...database.crud import AgentCRUD, TransferService, DisputeCRUD, SystemConfigCRUD
 from ...database.models import (
@@ -169,56 +170,33 @@ async def issue_tokens(
                 logger.info("Returning cached response for idempotent issuance")
                 return AdminTokenIssuanceResponse(**cached_response)
 
+        committed = {}
+
+        def keep_answer(tx, balance):
+            # 92-UK2: the answer is made from what the units' commit holds, and the key keeps it in that commit, so a repeat
+            # finds it however soon the TEG stopped
+            committed.update({
+                "transaction_id": tx.transaction_id, "status": tx.status.value, "target_agent_id": request.target_agent_id,
+                "amount": request.amount, "new_target_balance": balance, "timestamp": tx.timestamp})
+            if idempotency_key:
+                IdempotencyService.mark_completed(db, idempotency_key, dict(committed), commit=False)
+
         try:
             # Execute token issuance
             # V0687 87-EV: why the units exist stays with them, in the form of the treasury's other moves: the registry's
             # audit log keeps its rows for a year, the ledger keeps this one for good
-            transaction = TransferService.execute_issuance(
+            TransferService.execute_issuance(
                 db=db,
                 receiver_id=request.target_agent_id,
                 amount=request.amount,
                 attached_message=(
                     f"treasury:{request.reason}"[:TEGTransaction.__table__.c.attached_message.type.length]
-                    if request.reason else None)
+                    if request.reason else None),
+                before_commit=keep_answer
             )
 
-            # Get updated target balance
-            new_target_balance = AgentCRUD.get_balance(db, request.target_agent_id)
-
-            # NOTE: TokensIssued event emission is handled by the Registry mint proxy
-            # (POST /api/v1/teg/treasury/mint). TEG does not emit directly — the
-            # emission policy blocks it (emit_from_teg=false for TokensIssued).
-            # The monkey-patch in transfer_service_enhanced.py still fires but is
-            # correctly blocked by the policy gate. See f037 architecture.
-
-            # Log successful issuance
-            log_transaction(logger, "issuance", {
-                "transaction_id": transaction.transaction_id,
-                "target_agent_id": request.target_agent_id,
-                "amount": request.amount,
-                "status": transaction.status.value
-            })
-
-            # Log admin action for security
-            logger.warning(
-                f"ADMIN ACTION: Token issuance - action: token_issuance, target_agent_id: {request.target_agent_id}, amount: {str(request.amount)}, transaction_id: {transaction.transaction_id}"
-            )
-
-            response_data = {
-                "transaction_id": transaction.transaction_id,
-                "status": transaction.status.value,
-                "target_agent_id": request.target_agent_id,
-                "amount": request.amount,
-                "new_target_balance": new_target_balance,
-                "timestamp": transaction.timestamp
-            }
-
-            # Mark idempotency as completed if key was provided
-            if idempotency_key:
-                IdempotencyService.mark_completed(db, idempotency_key, response_data)
-
-            return AdminTokenIssuanceResponse(**response_data)
-
+        except move_ids.NotKnown:
+            raise          # 92-CN point 13: not a refusal, and the key's record stays as it is
         except Exception as e:
             logger.error(f"Token issuance failed: {e}", exc_info=True)
 
@@ -236,6 +214,28 @@ async def issue_tokens(
                 message="Token issuance failed",
                 detail=str(e) if settings.debug else None
             )
+
+        # 92-UK2: the units exist. Nothing from here on may answer a refusal: a caller would issue them again.
+        # NOTE: TokensIssued event emission is handled by the Registry mint proxy
+        # (POST /api/v1/teg/treasury/mint). TEG does not emit directly — the
+        # emission policy blocks it (emit_from_teg=false for TokensIssued).
+        # The monkey-patch in transfer_service_enhanced.py still fires but is
+        # correctly blocked by the policy gate. See f037 architecture.
+
+        # Log successful issuance
+        log_transaction(logger, "issuance", {
+            "transaction_id": committed["transaction_id"],
+            "target_agent_id": request.target_agent_id,
+            "amount": request.amount,
+            "status": committed["status"]
+        })
+
+        # Log admin action for security
+        logger.warning(
+            f"ADMIN ACTION: Token issuance - action: token_issuance, target_agent_id: {request.target_agent_id}, amount: {str(request.amount)}, transaction_id: {committed['transaction_id']}"
+        )
+
+        return AdminTokenIssuanceResponse(**committed)
 
 
 @router.post(

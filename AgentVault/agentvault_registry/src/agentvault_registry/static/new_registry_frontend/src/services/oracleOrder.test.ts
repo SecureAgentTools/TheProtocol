@@ -20,7 +20,7 @@ const internalIds = internal.map((c) => c.id)
 
 describe('the declared order lists every chapter file once', () => {
   it('every oracle/NN_*.md is in _order.json exactly once (in a section, or internal), and every listed id has a file', () => {
-    expect(declared.length).toBe(49)                                              // ANP-KEY: 48, registering with a did:wba name, ends Build after 47; V0676 76-DG: 42 and 43 published, and the two guides 44 and 45, all in Operate; V0685 85-LC6: 46, Downloads, in Reference; 86-CL: 47, the chat link, ends Build
+    expect(declared.length).toBe(50)                                              // V0692: 49, the memory in lanes, ends Learn; ANP-KEY: 48, registering with a did:wba name, ends Build after 47; V0676 76-DG: 42 and 43 published, and the two guides 44 and 45, all in Operate; V0685 85-LC6: 46, Downloads, in Reference; 86-CL: 47, the chat link, ends Build
     expect([...declared, ...internalIds].sort()).toEqual(fileIds)                 // same set, and sorting shows a duplicate as a longer list
     expect(new Set([...declared, ...internalIds]).size).toBe(declared.length + internalIds.length)
   })
@@ -79,7 +79,7 @@ describe('an unknown chapter id says so', () => {
     expect(resolveChapter(chapters, '')).toMatchObject({ unknown: false, chapter: { id: '00' } })
   })
   it('an id that is no chapter is unknown, and says what was asked (the page then shows the notice and the list)', () => {
-    expect(resolveChapter(chapters, '49')).toMatchObject({ unknown: true, asked: '49', chapter: { id: '00' } })     // V0685 85-LC6: 46 is a chapter now (Downloads); 86-CL: so is 47; ANP-KEY: and 48
+    expect(resolveChapter(chapters, '50')).toMatchObject({ unknown: true, asked: '50', chapter: { id: '00' } })     // V0692: 49 is a chapter now (the memory); V0685 85-LC6: 46 is a chapter now (Downloads); 86-CL: so is 47; ANP-KEY: and 48
     expect(resolveChapter(chapters, 'abc')).toMatchObject({ unknown: true, asked: 'abc' })
   })
 })

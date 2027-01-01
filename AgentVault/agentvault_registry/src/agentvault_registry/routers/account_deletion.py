@@ -343,6 +343,72 @@ async def _is_federation_operator_with_downstream(db: AsyncSession, dev: models.
 # Endpoints
 # ----------------------------------------------------------------------
 
+async def schedule_deletion(db: AsyncSession, developer: models.Developer, *, reason: Optional[str] = None,
+                            by_admin: Optional[int] = None) -> datetime:
+    """The account waits for its anonymization from now: flip the state, commit, tell the person by mail, emit the event.
+    Answers when the deletion worker will take it. One function for the person's own request and for an administrator
+    who records one made in writing (92-CN point 11)."""
+    # All clear — flip the state. Capture the email for the final
+    # anonymization-confirmation email (we'll need a "last known good"
+    # address since the Developer row's email gets wiped at anonymize time).
+    requested_at = datetime.now(timezone.utc)
+    last_known_email = developer.email
+    developer.deletion_status = DELETION_STATUS_PENDING
+    developer.deletion_requested_at = requested_at
+    await db.commit()
+
+    anonymizes_at = requested_at + timedelta(days=COOLING_OFF_DAYS)
+
+    # Confirmation email — not blocking; we ack the user even if SMTP is down.
+    email_ctx = {
+        "developer_id": developer.id,
+        "developer_name": developer.name,
+        "developer_email": last_known_email,
+        "deletion_requested_at": requested_at.strftime("%B %d, %Y %H:%M UTC"),
+        "anonymizes_at_iso": anonymizes_at.isoformat(),
+        "anonymizes_at_human": anonymizes_at.strftime("%B %d, %Y"),
+        "cooling_off_days": COOLING_OFF_DAYS,
+        "chat_backup_days": chat_erase.backup_days(),     # 91-DL: 0 = no number is said
+        "cancel_url": f"{str(settings.BASE_URL).rstrip('/')}/ui#/settings?tab=security",
+        "reason": reason or "",
+    }
+    try:
+        await send_themed_email(
+            subject=f"Account deletion scheduled for {anonymizes_at.strftime('%B %d')}",
+            recipients=[last_known_email],
+            template="account_deletion_requested",
+            context=email_ctx,
+            theme="sovereign",
+        )
+    except Exception as exc:
+        logger.warning("[AccountDeletion] requested-email send failed: %s", exc)
+
+    # Audit event — emitted from the registry per the project's emission policy.
+    try:
+        emitter = get_event_emitter()
+        if emitter:
+            asyncio.create_task(emitter.emit(
+                event_type="AccountDeletionRequested",
+                aggregate_id=str(developer.id),
+                data={
+                    "developer_id": developer.id,
+                    "deletion_requested_at": requested_at.isoformat(),
+                    "anonymizes_at": anonymizes_at.isoformat(),
+                    "cooling_off_days": COOLING_OFF_DAYS,
+                    **({"by_admin": by_admin} if by_admin else {}),
+                },
+            ))
+    except Exception as exc:
+        logger.warning("[AccountDeletion] emit AccountDeletionRequested failed: %s", exc)
+
+    logger.info(
+        "[AccountDeletion] dev_id=%s requested deletion at %s; anonymize at %s",
+        developer.id, requested_at.isoformat(), anonymizes_at.isoformat(),
+    )
+
+    return anonymizes_at
+
+
 @router.post(
     "/request-deletion",
     response_model=SimpleAck,
@@ -427,62 +493,7 @@ async def request_deletion(
     # V0682 82-FH (F21): a deletion drains the account's agents into the treasury, so it waits while their funds are held
     await _deletion_waits_for_holds(db, current_developer.id, "account_deletion_request")
 
-    # All clear — flip the state. Capture the email for the final
-    # anonymization-confirmation email (we'll need a "last known good"
-    # address since the Developer row's email gets wiped at anonymize time).
-    requested_at = datetime.now(timezone.utc)
-    last_known_email = current_developer.email
-    current_developer.deletion_status = DELETION_STATUS_PENDING
-    current_developer.deletion_requested_at = requested_at
-    await db.commit()
-
-    anonymizes_at = requested_at + timedelta(days=COOLING_OFF_DAYS)
-
-    # Confirmation email — not blocking; we ack the user even if SMTP is down.
-    email_ctx = {
-        "developer_id": current_developer.id,
-        "developer_name": current_developer.name,
-        "developer_email": last_known_email,
-        "deletion_requested_at": requested_at.strftime("%B %d, %Y %H:%M UTC"),
-        "anonymizes_at_iso": anonymizes_at.isoformat(),
-        "anonymizes_at_human": anonymizes_at.strftime("%B %d, %Y"),
-        "cooling_off_days": COOLING_OFF_DAYS,
-        "chat_backup_days": chat_erase.backup_days(),     # 91-DL: 0 = no number is said
-        "cancel_url": f"{str(settings.BASE_URL).rstrip('/')}/ui#/settings?tab=security",
-        "reason": body.reason or "",
-    }
-    try:
-        await send_themed_email(
-            subject=f"Account deletion scheduled for {anonymizes_at.strftime('%B %d')}",
-            recipients=[last_known_email],
-            template="account_deletion_requested",
-            context=email_ctx,
-            theme="sovereign",
-        )
-    except Exception as exc:
-        logger.warning("[AccountDeletion] requested-email send failed: %s", exc)
-
-    # Audit event — emitted from the registry per the project's emission policy.
-    try:
-        emitter = get_event_emitter()
-        if emitter:
-            asyncio.create_task(emitter.emit(
-                event_type="AccountDeletionRequested",
-                aggregate_id=str(current_developer.id),
-                data={
-                    "developer_id": current_developer.id,
-                    "deletion_requested_at": requested_at.isoformat(),
-                    "anonymizes_at": anonymizes_at.isoformat(),
-                    "cooling_off_days": COOLING_OFF_DAYS,
-                },
-            ))
-    except Exception as exc:
-        logger.warning("[AccountDeletion] emit AccountDeletionRequested failed: %s", exc)
-
-    logger.info(
-        "[AccountDeletion] dev_id=%s requested deletion at %s; anonymize at %s",
-        current_developer.id, requested_at.isoformat(), anonymizes_at.isoformat(),
-    )
+    anonymizes_at = await schedule_deletion(db, current_developer, reason=body.reason)
 
     return SimpleAck(message=f"Account scheduled for anonymization on {anonymizes_at.strftime('%B %d, %Y')}. Cancel within {COOLING_OFF_DAYS} days to keep your account.")
 

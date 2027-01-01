@@ -67,13 +67,13 @@ describe('the work areas in every language', () => {
 })
 
 /**
- * 91-LG2: below 1,100 px the Guild is views/GuildBoard.vue, so a phone reads the board in its own language only when
- * the board says nothing without a key. A text between tags, a placeholder, title, aria-label or alt written as is, or
- * a string a person reads inside an expression (a capital, a letter beyond ASCII, or two words) that is not a t() or
- * tp() call's key or English turns this red. A single lowercase word inside an expression is a class, a key or a value
- * of the API and is not judged.
+ * 91-LG2: a phone reads the board in its own language only when the board says nothing without a key. A text between tags, a placeholder,
+ * title, aria-label or alt written as is, or a string a person reads inside an expression (a capital, a letter beyond ASCII, or two words)
+ * that is not a t() or tp() call's key or English turns this red. A single lowercase word inside an expression is a class, a key or a value
+ * of the API and is not judged. 92-FN: the old phone board is gone; judged are the pieces its parts moved into.
  */
-const BOARD = readFileSync(resolve(src, 'views/GuildBoard.vue'), 'utf-8')
+const PIECES = ['components/guild/TaskSearch.vue', 'components/guild/WorkElsewhere.vue', 'components/guild/AdminRuling.vue', 'components/guild/AdminTotals.vue']
+const read = (f: string) => readFileSync(resolve(src, f), 'utf-8')
 const TAG = /<(?:[^>"']|"[^"]*"|'[^']*')*>/g
 const ASKED = /\bt[p]?\(\s*'[^']*'(?:\s*,\s*'(?:[^'\\]|\\.)*')?/g
 const LITERAL = /'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g
@@ -96,28 +96,30 @@ const unkeyed = (vue: string): string[] => {
     if (/\p{L}/u.test(text)) found.push(text)
   }
   const code = script.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*import .*$/gm, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1')
+    // an event's name is for the parent component, nobody reads it
+    .replace(/\bdefineEmits<[\s\S]*?>\(\)/g, '').replace(/\bemit\(\s*'[^']*'/g, 'emit(')
   for (const e of [...exprs, code]) {
     for (const [lit] of e.replace(ASKED, ' ').matchAll(LITERAL)) if (READ_BY_A_PERSON.test(lit.slice(1, -1))) found.push(lit)
   }
   return found
 }
 
-describe("the Guild's board says every text through a key (91-LG2)", () => {
+describe("the Guild board's pieces say every text through a key (91-LG2)", () => {
   it('the probe finds a text written into a page', () => {
     const probe = "<template><h1>The Guild</h1><input placeholder=\"price\" /><p>{{ ok ? 'Bid placed' : t('k', 'Fine words') }}</p>"
       + "<b :title=\"'st-' + s\">{{ n > 0 ? t('a.b', 'x') : '' }}</b></template><script setup>ui.showError?.('Action failed', e)</script>"
     expect(unkeyed(probe)).toEqual(['placeholder="price"', 'The Guild', "'Bid placed'", "'Action failed'"])
   })
 
-  it('views/GuildBoard.vue holds no text without a key', () => {
-    expect(BOARD).toContain("t('guild.board.lede'")              // the probe reads the board as it is written
-    expect(unkeyed(BOARD)).toEqual([])
+  it.each(PIECES)('%s holds no text without a key', (f) => {
+    expect(read(f)).toContain("t('")                                // the probe reads the piece as it is written
+    expect(unkeyed(read(f))).toEqual([])
   })
 
-  it.each(['en', ...OTHERS])('every key the board asks stands in %s', (lang) => {
+  it.each(['en', ...OTHERS])('every key those pieces ask stands in %s', (lang) => {
     const tree = bundle(lang)
-    const asked = [...new Set([...BOARD.matchAll(/\bt[p]?\(\s*'([^']+)'/g)].map((m) => m[1]))]
-    expect(asked.length).toBeGreaterThan(40)
+    const asked = [...new Set(PIECES.flatMap((f) => [...read(f).matchAll(/\bt[p]?\(\s*'([^']+)'/g)].map((m) => m[1])))]
+    expect(asked.length).toBeGreaterThan(20)
     expect(asked.filter((k) => lookup(tree, k) === undefined)).toEqual([])
   })
 })

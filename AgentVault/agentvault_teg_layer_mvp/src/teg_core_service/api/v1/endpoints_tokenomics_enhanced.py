@@ -20,6 +20,7 @@ from ...api.auth import get_current_agent
 from ...core.config import get_settings
 from ...database.db_session import get_db
 from ...database.row_locks import lock_profile, locking, releases_locks
+from .endpoints_tokenomics import NUMBER_WORDS, made_before
 from ...database.models import (
     AgentTEGProfile, TEGTransaction, TransactionStatus, TransactionType,
     TEGRewardDistribution, TEGRewardConfig, StakingRewardDistribution,
@@ -723,6 +724,7 @@ class StakeRequest(BaseModel):
     """Request model for staking tokens"""
     amount: Decimal = Field(..., gt=0, description="Amount to stake")
     lock_period_days: Optional[int] = Field(None, ge=0, le=365, description="Optional lock period in days")
+    transaction_id: Optional[str] = Field(None, min_length=1, max_length=36, description=NUMBER_WORDS)
 
 
 class StakeResponse(BaseModel):
@@ -742,6 +744,7 @@ class UnstakeRequest(BaseModel):
     """Request model for unstaking tokens"""
     stake_id: str = Field(..., description="ID of the stake to unstake")
     amount: Optional[Decimal] = Field(None, gt=0, description="Optional partial unstake amount")
+    transaction_id: Optional[str] = Field(None, min_length=1, max_length=36, description=NUMBER_WORDS)
 
 
 class UnstakeResponse(BaseModel):
@@ -785,6 +788,17 @@ async def stake_tokens(
             detail="Agent profile not found"
         )
     
+    if request.transaction_id:     # a repeat: the lock made under this number, before the balance it has already left
+        made = made_before(db, request.transaction_id, "stake", current_agent, request.amount)
+        if made is not None:
+            kept = db.query(Stake).filter(Stake.stake_id == request.transaction_id).first()
+            return StakeResponse(
+                stake_id=request.transaction_id, agent_id=current_agent, amount=str(request.amount),
+                staked_at=kept.staked_at if kept else made.timestamp,
+                lock_period_days=kept.lock_period_days if kept else request.lock_period_days,
+                unlock_date=kept.unlock_date if kept else None, transaction_id=made.transaction_id,
+                new_staked_balance=str(agent.locked_balance), new_available_balance=str(agent.token_balance))
+
     # Check available balance
     if agent.token_balance < request.amount:
         raise HTTPException(
@@ -793,7 +807,7 @@ async def stake_tokens(
         )
     
     # Create stake record
-    stake_id = str(uuid.uuid4())
+    stake_id = request.transaction_id or str(uuid.uuid4())
     stake = Stake(
         stake_id=stake_id,
         agent_id=current_agent,
@@ -813,7 +827,7 @@ async def stake_tokens(
     agent.audited_balance = agent.token_balance
     
     # Create transaction record
-    transaction_id = str(uuid.uuid4())
+    transaction_id = request.transaction_id or str(uuid.uuid4())
     transaction = TEGTransaction(
         transaction_id=transaction_id,
         sender_agent_id=current_agent,
@@ -867,6 +881,16 @@ async def unstake_tokens(
     import uuid
     from ...database.models import Stake
     
+    agent = lock_profile(db, current_agent)     # first on every call: one order of locks, and a repeat waits here
+    if request.transaction_id and agent is not None:
+        # a repeat: the release made under this number, before the position it may have closed is looked for
+        made = made_before(db, request.transaction_id, "unstake", current_agent, request.amount)
+        if made is not None:
+            return UnstakeResponse(
+                stake_id=request.stake_id, agent_id=current_agent, amount=str(made.amount),
+                unstaked_at=made.timestamp, transaction_id=made.transaction_id,
+                new_staked_balance=str(agent.locked_balance), new_available_balance=str(agent.token_balance))
+
     # Get stake record
     stake = locking(db, db.query(Stake).filter(
         and_(
@@ -898,9 +922,6 @@ async def unstake_tokens(
             detail=f"Cannot unlock more than the locked amount. Locked: {stake.amount}, Requested: {unstake_amount}"
         )
     
-    # Get agent profile
-    agent = lock_profile(db, current_agent)
-    
     if not agent:
         raise HTTPException(
             status_code=404,
@@ -925,7 +946,7 @@ async def unstake_tokens(
     agent.audited_balance = agent.token_balance
     
     # Create transaction record
-    transaction_id = str(uuid.uuid4())
+    transaction_id = request.transaction_id or str(uuid.uuid4())
     transaction = TEGTransaction(
         transaction_id=transaction_id,
         sender_agent_id="STAKING_POOL",

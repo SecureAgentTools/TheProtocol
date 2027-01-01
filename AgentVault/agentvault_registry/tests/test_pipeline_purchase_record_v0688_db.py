@@ -35,6 +35,7 @@ from agentvault_registry import event_emitter, models  # noqa: E402
 from agentvault_registry.config import settings  # noqa: E402
 from agentvault_registry.routers import agent_cicd  # noqa: E402
 from agentvault_registry.services import agent_cicd_service as svc_mod  # noqa: E402
+from agentvault_registry.services.forensic_readers import FrameReaders, ReadFailed  # noqa: E402
 from tests import _audit_log_table  # noqa: E402
 from tests._agent_names import some  # noqa: E402
 from tests._doubles import BackgroundEmitter  # noqa: E402
@@ -66,6 +67,7 @@ class Ledger:
     """What the ledger says to the template's payment (the one call the purchase makes), replaying a key it has seen as the real one does."""
     def __init__(self):
         self.mode, self.calls, self.seen, self.hold_first, self.meanwhile = "ok", [], {}, 0, None
+        self.book, self.asked, self.unread = [], [], False              # the rows a payment leaves, and what was asked of them
 
     async def __call__(self, request):
         if not request.url.path.endswith(("/token/transfer", "/treasury/receive")):
@@ -82,15 +84,28 @@ class Ledger:
             return httpx.Response(500, json={"detail": "the ledger failed"})
         answer = {"transaction_id": f"tx-{len(self.seen) + 1}", "treasury_did": settings.TEG_SYSTEM_TREASURY_DID, "new_source_balance": "90"}
         self.seen[key] = answer
+        self.book.append({"transaction_id": answer["transaction_id"], "sender": body.get("source_agent_id"), "amount": body["amount"],
+                          "receiver": settings.TEG_SYSTEM_TREASURY_DID, "attached_message": f"ref:{body.get('reference_id')}",
+                          "type": "treasury_cicd_template", "status": "completed"})
+        if self.mode == "lost":
+            raise httpx.ReadTimeout("booked, and the answer was lost", request=request)
         if self.meanwhile is not None and len(self.calls) == 1:
             await self.meanwhile()                                     # something else happens to the record while the payment is out
         if self.hold_first and len(self.calls) == 1:
             await asyncio.sleep(self.hold_first)                       # the first payment is slow: the second attempt arrives while it is paying
         return httpx.Response(200, json=answer)
 
+    async def rows_read(self, attached_messages=None, booked=False, between=None, **_):
+        if self.unread:
+            raise ReadFailed("TEG rows: the TEG answered HTTP 500")
+        self.asked.append((tuple(attached_messages), booked, between))
+        rows = [r for r in self.book if r["attached_message"] in attached_messages
+                and (not between or (r["sender"], r["receiver"], r["amount"]) == (between["sender"], between["receiver"], between["amount"]))]
+        return rows, {"fee_collector": None, "messages_truncated": False}
+
     @property
     def paid(self):
-        return len(self.seen)
+        return len(self.book)
 
 
 @pytest.fixture
@@ -109,6 +124,7 @@ async def w(monkeypatch):
     ledger = Ledger()
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **_: real(transport=httpx.MockTransport(ledger)))
+    monkeypatch.setattr(FrameReaders, "rows_read", lambda _self, **kw: ledger.rows_read(**kw))
     emitter = BackgroundEmitter()
     monkeypatch.setattr(event_emitter, "get_event_emitter", lambda: emitter)
     monkeypatch.setattr(svc_mod, "get_event_emitter", lambda: emitter)
@@ -185,6 +201,30 @@ async def test_the_retry_finishes_from_the_record_and_is_not_asked_the_spend_pol
     assert [x["status"] for x in await rows(w)] == ["done"] and w.ledger.paid == 1
     assert len({c["key"] for c in w.ledger.calls}) == 1                # both attempts under the purchase's own key, so the ledger moved it once
     assert await unlocked(w) and await downloads(w) == 1
+
+
+async def test_a_retry_after_the_ledger_forgot_the_key_finds_the_payment_and_pays_nothing(w):
+    """92-UK2: an official template's payment has only its key, which the ledger keeps for a day; the row stays."""
+    w.ledger.mode = "lost"
+    assert (await attempt(w)).status == 502
+    w.ledger.seen.clear()                                            # a day later
+    w.ledger.mode = "ok"
+    r = await attempt(w)
+    assert r["message"] == "Template purchased successfully" and r["transaction_id"] == "tx-1", r
+    assert len(w.ledger.calls) == 1 and w.ledger.paid == 1
+    assert await rows(w) == [{"status": "done", "price_paid_teg": 5, "transaction_id": "tx-1"}]
+    assert await unlocked(w) and await downloads(w) == 1
+    assert [e["idempotency_key"] for e in w.emitter.of_type("TokensTransferred")] == ["xfer-tx-1"], w.emitter.received
+
+
+async def test_a_retry_whose_rows_cannot_be_read_sends_nothing(w):
+    w.ledger.mode = "lost"
+    assert (await attempt(w)).status == 502
+    w.ledger.seen.clear()
+    w.ledger.mode, w.ledger.unread = "ok", True
+    r = await attempt(w)
+    assert r.status == 502 and "nothing was sent" in r.text, r
+    assert len(w.ledger.calls) == 1 and [x["status"] for x in await rows(w)] == ["pending"]
 
 
 async def test_a_record_is_paid_at_the_price_it_was_written_at(w):

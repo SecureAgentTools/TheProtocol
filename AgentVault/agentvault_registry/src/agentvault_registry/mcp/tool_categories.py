@@ -204,6 +204,11 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getChatUnreadCount": "chat",
     "getChatInbox": "chat",   # V0677 77-L4
     "getWhatWaits": "notifications-support",   # 91-IN
+    "startMemory": "agents",        # V0692 92-M2: a memory for agents
+    "readMemory": "agents",
+    "searchMemory": "agents",
+    "writeMemory": "agents",
+    "confirmMemory": "agents",
     "getChatRoomRoles": "chat",   # V0678 77-L5
     "whatMayIDo": "wallet",       # V0690 90-MY
     "startLimitTest": "wallet",   # V0691 91-GL
@@ -317,6 +322,7 @@ PUBLIC_TOOL_CATEGORIES: Dict[str, str] = {
     "getAgentCardById": "discovery",
     "getAgentCardExport": "discovery",
     "getAgentContracts": "contracts",
+    "getAgentEvalResults": "discovery",
     "getAgentDIDDoc": "identity-keys",
     "getAgentFlare": "flares-achievements",
     "getAgentLocations": "discovery",
@@ -715,6 +721,7 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "adminCanaryFleetStatus": "canary",
     "adminCanaryFleetUpsertRemotePaths": "canary",
     "adminDownloadOperatorBundle": "federation-admin",
+    "getLedgerPartners": "federation-admin",
     "adminAgoraApproveListing": "fleet-ops",
     "adminAgoraDelistListing": "fleet-ops",
     "adminAgoraGlobalHalt": "fleet-ops",
@@ -781,6 +788,7 @@ ADMIN_TOOL_CATEGORIES: Dict[str, str] = {
     "getAdminAgents": "fleet-ops",
     "getAdminAgentsByDeveloper": "fleet-ops",
     "getAdminAuditLogs": "enforcement-security",
+    "adminResolveContract": "enforcement-security",
     "getAdminBroadcasts": "broadcast",
     "getAdminBroadcastsOverview": "broadcast",
     "getAdminCollusionByAgent": "enforcement-security",

@@ -367,7 +367,7 @@ async def test_the_refund_of_what_an_order_left_is_owed_to_the_payer_in_enforce_
 PEER = "spiffe://rosa.example/registry/rosa-registry"
 
 
-async def relay(w, payer_did, mode, monkeypatch, buyer=BUYER, rule=RULE, price="10"):
+async def relay(w, payer_did, mode, monkeypatch, buyer=BUYER, rule=RULE, price="10", ref=None):
     from decimal import Decimal as _D
 
     async def participant(db, did, dev_card_env=None):
@@ -397,9 +397,37 @@ async def relay(w, payer_did, mode, monkeypatch, buyer=BUYER, rule=RULE, price="
         body = {"agent_did": buyer, "listing": "L1", "side": "buy", "qty": 2, "price": price, "dev_card": None}
         if payer_did is not None:
             body["payer_did"] = payer_did
+        if ref is not None:
+            body["order_ref"] = ref
         out = await ep.accept_federated_order(db, PEER, body)
         stored = (await db.execute(text("SELECT payer_did FROM exchange_orders WHERE id = :i"), {"i": out["order_id"]})).scalar()
     return out, stored
+
+
+async def test_a_relay_made_again_under_its_reference_answers_the_same_order(world, monkeypatch):
+    """92-UK2: the home registry lost the answer and relays again. Another reference, or none, is another order."""
+    first, _ = await relay(world, None, "off", monkeypatch, ref="a1" * 12)
+    again, _ = await relay(world, None, "off", monkeypatch, ref="a1" * 12)
+    other, _ = await relay(world, None, "off", monkeypatch, ref="b2" * 12)
+    unnamed, _ = await relay(world, None, "off", monkeypatch)
+    assert again["order_id"] == first["order_id"] and again["required_amount"] == first["required_amount"], (first, again)
+    assert len({first["order_id"], other["order_id"], unnamed["order_id"]}) == 3
+
+
+async def test_a_reference_whose_order_ended_or_moved_on_makes_no_second_send(world, monkeypatch):
+    """A cancelled order's reference is free again; an order that is already open is refused, so the home sends nothing."""
+    first, _ = await relay(world, None, "off", monkeypatch, ref="c3" * 12)
+    async with world.maker() as db:
+        await db.execute(text("UPDATE exchange_orders SET status = 'cancelled' WHERE id = :i"), {"i": first["order_id"]})
+        await db.commit()
+    second, _ = await relay(world, None, "off", monkeypatch, ref="c3" * 12)
+    assert second["order_id"] != first["order_id"]
+    async with world.maker() as db:
+        await db.execute(text("UPDATE exchange_orders SET status = 'open' WHERE id = :i"), {"i": second["order_id"]})
+        await db.commit()
+    with pytest.raises(ep.PassportError) as said:
+        await relay(world, None, "off", monkeypatch, ref="c3" * 12)
+    assert said.value.status_code == 409 and second["order_id"] in str(said.value.detail)
 
 
 async def test_enforce_a_relay_naming_an_account_of_the_relaying_registry_keeps_the_payer(world, monkeypatch):

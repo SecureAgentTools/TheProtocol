@@ -388,6 +388,7 @@ class ApiKeyRead(BaseModel):
     # AL-4 (2026-07-24)
     scopes: Optional[List[str]] = Field(default=None, description="Authorized scopes; ['*'] = full developer authority.")
     expires_at: Optional[datetime.datetime] = Field(None, description="Forced-rotation expiry; null = non-expiring.")
+    made_by_key_id: Optional[int] = Field(None, description="The key that made this one; null: made while signed in.")
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -1206,6 +1207,8 @@ class DeveloperAdminRead(BaseModel):
     last_login_at: Optional[datetime.datetime] = None
     created_at: datetime.datetime
     deleted_at: Optional[datetime.datetime] = None
+    # 92-CN point 11: NULL, 'pending_deletion' or 'anonymized'
+    deletion_status: Optional[str] = None
     suspended_at: Optional[datetime.datetime] = None
     suspended_reason: Optional[str] = None
     # Fix 1 (2026-04-20): granular admin flags
@@ -1325,6 +1328,12 @@ class DeveloperDeleteRequest(BaseModel):
     """
     reason: str = Field(..., min_length=20, max_length=500)
     confirm_email: str = Field(..., min_length=3, max_length=320, description="Must match the target developer's email exactly.")
+
+
+class DeveloperAnonymizeRequest(DeveloperDeleteRequest):
+    """Body for POST /admin/developers/{id}/anonymize (92-CN point 11): the same confirmation as the delete, the reason
+    kept, and when: after the cooling-off (the default) or at once."""
+    at_once: bool = False
 
 
 class GiftProvisioningRequest(BaseModel):

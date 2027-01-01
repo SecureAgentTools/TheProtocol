@@ -56,7 +56,7 @@ CALLBACK = f"{PEER}/api/v1/federation/disputes/slash-confirmation"
 async def world(monkeypatch):
     from agentvault_registry.models import Agent, Attestation, Base, Developer
     from agentvault_registry.routers import federation_disputes as fd
-    from agentvault_registry.services import slash_order
+    from agentvault_registry.services import escrow, slash_order
     from tests._doubles import StrictEmitter, no_teg_holds
     monkeypatch.delenv("ZKP_DISPUTE_SLASH_REDUCTION", raising=False)
     engine = create_async_engine(DB, pool_size=6)
@@ -76,6 +76,10 @@ async def world(monkeypatch):
                                waited=None, stopped=None)
     monkeypatch.setattr(slash_order, "drain", drain)
     no_teg_holds(monkeypatch)
+
+    async def no_rows(db, refs):        # V0692 92-CN: the payment asks the ledger's rows first; it holds none here
+        return {}
+    monkeypatch.setattr(escrow, "rows_under", no_rows)
 
     class _Client:
         def __init__(self, *a, **k):

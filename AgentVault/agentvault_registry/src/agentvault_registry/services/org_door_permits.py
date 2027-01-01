@@ -275,6 +275,10 @@ NO_ACCEPT_SENTENCE = ("a permit's holder does not accept and pay: a verifier han
                       "a permit with `verify`, a hand may reject it into a dispute, which moves nothing")
 
 
+_LIVE_PERMIT_OF_THE_HOLDER = ("t.holder_agent_did = :d AND t.status IN ('issued', 'active') AND t.revoked_at IS NULL "
+                              "AND t.expires_at > now()")
+
+
 async def door_permit_held(db: AsyncSession, worker_did: Optional[str], *, org_id: Optional[str] = None,
                            treasury_did: Optional[str] = None) -> Optional[int]:
     """The id of a live permit (issued or active, not revoked, not expired) for an organization's door that `worker_did` holds, or None:
@@ -284,10 +288,20 @@ async def door_permit_held(db: AsyncSession, worker_did: Optional[str], *, org_i
     where, params = (("g.id = :o", {"o": str(org_id)}) if org_id else ("g.treasury_agent_did = :p", {"p": treasury_did}))
     v = (await db.execute(text(
         "SELECT t.id FROM agent_capability_tokens t JOIN organizations g ON g.id = t.caveats -> 'org_door' ->> 'org_id' "
-        f"WHERE {where} AND t.holder_agent_did = :d AND t.status IN ('issued', 'active') AND t.revoked_at IS NULL "
-        "AND t.expires_at > now() LIMIT 1"
+        f"WHERE {where} AND {_LIVE_PERMIT_OF_THE_HOLDER} LIMIT 1"
     ), {**params, "d": worker_did})).scalar()
     return int(v) if v is not None else None
+
+
+async def treasuries_a_hand_of(db: AsyncSession, worker_did: str, treasuries: list) -> set:
+    """92-FN: which of these order posters `worker_did` is a hand of, in one statement; what hand_work_gate asks one by one."""
+    if not served() or not worker_did or not treasuries:
+        return set()
+    rows = await db.execute(text(
+        "SELECT g.treasury_agent_did FROM agent_capability_tokens t JOIN organizations g ON g.id = t.caveats -> 'org_door' ->> 'org_id' "
+        f"WHERE g.treasury_agent_did IN :p AND {_LIVE_PERMIT_OF_THE_HOLDER}"
+    ).bindparams(bindparam("p", expanding=True)), {"p": list(treasuries), "d": worker_did})
+    return {r[0] for r in rows.all()}
 
 
 async def hand_work_gate(db: AsyncSession, order: dict, *, worker_did: Optional[str], stage: str) -> None:

@@ -19,6 +19,10 @@ own trust domain (its parent's list also gives it rows of other networks, which 
 under which this registry takes a partner off the list or refuses a movement of units, read here from the same places. After
 the telling they are read once more, and whoever left in the meantime is taken off again.
 
+V0692 92-CN point 4: the ledger's list of blocked agents lies in the same cache. This registry's own suspended agents are
+put back on it, and one of its own that is active on two looks in a row is taken off (a lost call after a reinstatement
+would leave an agent nobody abroad can pay). Agents of other registries are never touched: their home tells its own ledger.
+
 Nothing moves. One worker of a registry does this (leader election).
 """
 from __future__ import annotations
@@ -29,12 +33,13 @@ import os
 from datetime import timezone
 from typing import Dict, Optional, Set, Tuple
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 
 from .. import models
 from ..core.mtls_auth import _own_trust_domain
 from .reactor_helpers import (
-    note_removal_heard, partner_note_key, register_peer_partner_on_teg, remove_partner_on_teg, removed_partners)
+    block_agent_on_teg, note_removal_heard, partner_note_key, register_peer_partner_on_teg, remove_partner_on_teg,
+    removed_partners, unblock_agent_on_teg)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +48,7 @@ _SOURCE = "partner-keeper"
 _task: Optional[asyncio.Task] = None
 _stop = False
 _told_all = False
+_listed_while_active: Set[str] = set()     # own agents the last look found listed although active (point 4 above)
 
 
 async def may_be_told(db, peer) -> bool:
@@ -132,6 +138,49 @@ async def tell(sessions, *, everyone: bool) -> Optional[int]:
     return len(told)
 
 
+async def ledger_blocked() -> Optional[Set[str]]:
+    """The DIDs on the ledger's list of blocked agents, or None when it cannot be asked."""
+    base = os.getenv("TEG_API_BASE_URL", "http://teg-layer:8080").rstrip("/")
+    key = os.getenv("TEG_ADMIN_API_KEY", "")
+    if not key:
+        return None
+    try:
+        from ..routers.teg_integration import _get_teg_client
+        answer = await _get_teg_client().get(f"{base}/api/v1/cross-teg/admin/agents/blocklist",
+                                             headers={"Authorization": f"Bearer {key}"}, timeout=10.0)
+        if answer.status_code != 200:
+            logger.warning("[PartnerKeeper] the ledger's blocked list answered %s", answer.status_code)
+            return None
+        return {str(did) for did in answer.json()["agents"]}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[PartnerKeeper] the ledger's blocked list cannot be read: %s", exc)
+        return None
+
+
+async def keep_blocked(sessions) -> Optional[Tuple[int, int]]:
+    """V0692 92-CN point 4: (how many were put back, how many taken off), or None when the list cannot be read. A table that
+    cannot be read raises, and nothing was changed."""
+    global _listed_while_active
+    listed = await ledger_blocked()
+    if listed is None:
+        return None
+    agent = models.Agent
+    enforced = func.coalesce(agent.enforcement_status, "active")
+    async with sessions() as db:
+        suspended = set((await db.execute(select(agent.did).where(
+            or_(agent.status == "suspended", enforced == "suspended"), agent.status != "revoked", enforced != "revoked",
+        ))).scalars())
+        active = set((await db.execute(select(agent.did).where(
+            agent.did.in_(sorted(listed)), agent.status == "active", enforced == "active"))).scalars())
+    added = removed = 0
+    for did in sorted(suspended - listed):
+        added += await block_agent_on_teg(did, reason="suspended at its home", source_label=_SOURCE) is not None
+    for did in sorted(active & _listed_while_active):
+        removed += await unblock_agent_on_teg(did, reason="active at its home", source_label=_SOURCE) is not None
+    _listed_while_active = active
+    return added, removed
+
+
 async def _loop() -> None:
     global _told_all
     from agentvault_registry.database import AsyncSessionLocal
@@ -146,17 +195,20 @@ async def _loop() -> None:
                     told = await tell(AsyncSessionLocal, everyone=not _told_all)
                     if told is not None:
                         _told_all = True
-                    _ctx.note(told=told, asked=told is not None)
+                    blocked = await keep_blocked(AsyncSessionLocal)
+                    _ctx.note(told=told, asked=told is not None, blocked=blocked)
                 if told:
                     logger.info("[PartnerKeeper] told the ledger %s partner(s)", told)
+                if blocked and any(blocked):
+                    logger.info("[PartnerKeeper] blocked list: %s put back, %s taken off", *blocked)
         except Exception as exc:  # noqa: BLE001
             logger.warning("[PartnerKeeper] cycle error: %s", exc)
         await asyncio.sleep(INTERVAL_S)
 
 
 async def start_teg_partner_keeper() -> None:
-    global _task, _stop, _told_all
-    _stop, _told_all = False, False
+    global _task, _stop, _told_all, _listed_while_active
+    _stop, _told_all, _listed_while_active = False, False, set()
     if _task is None:
         _task = asyncio.create_task(_loop())
 

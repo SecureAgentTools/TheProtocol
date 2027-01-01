@@ -126,9 +126,9 @@ Its source is in the repository under `theprotocol-sdk/`, and in the frame kit. 
 **Check a release.** PyPI lists each file's SHA-256; compare the file you downloaded with it:
 
 ```bash
-pip download theprotocol-sdk==0.15.0 --no-deps -d theprotocol-sdk
+pip download theprotocol-sdk==0.16.0 --no-deps -d theprotocol-sdk
 sha256sum theprotocol-sdk/*
-curl -s https://pypi.org/pypi/theprotocol-sdk/0.15.0/json | python3 -c "import json,sys; [print(f['digests']['sha256'], f['filename']) for f in json.load(sys.stdin)['urls']]"
+curl -s https://pypi.org/pypi/theprotocol-sdk/0.16.0/json | python3 -c "import json,sys; [print(f['digests']['sha256'], f['filename']) for f in json.load(sys.stdin)['urls']]"
 ```
 
 The separate package `theprotocol-orchestrator` (0.2.0 on PyPI, not part of the SDK) composes the steps of hiring an agent into one `hire_agent()` call ([The SDK](/docs/14)). Its source is not in the repository, so the SHA-256 PyPI lists is its only check.

@@ -171,7 +171,7 @@
   "SPIREMTLSClient.get_async_client": "own_service"
  },
  "crud/crud_disputes.py": {
-  "_process_local_compensation": "own_service"
+  "_ask_twice": "own_service"
  },
  "event_emitter.py": {
   "EventEmitter.__aenter__": "own_service",
@@ -527,12 +527,12 @@
   "list_my_disputes": "own_service",
   "list_teg_policies": "own_service",
   "log_dispute": "own_service",
-  "mint_tokens": "own_service",
+  "_mint_tokens": "own_service",
   "resolve_dispute_proxy": "own_service",
-  "return_to_treasury": "own_service",
-  "stake_tokens_proxy": "own_service",
-  "transfer_teg_to_system": "own_service",
-  "unstake_tokens_proxy": "own_service",
+  "_return_to_treasury": "own_service",
+  "_stake_at_teg": "own_service",
+  "_transfer_to_system": "own_service",
+  "_unstake_at_teg": "own_service",
   "update_teg_policy": "own_service",
   "withdraw_dispute": "own_service"
  },
@@ -686,7 +686,7 @@
   "_http_json": "third_party"
  },
  "routers/exchange.py": {
-  "passport_place_order": "own_service"
+  "_passport_order": "own_service"
  },
  "background_tasks/a2a_payment_expiry.py": {
   "_ask_the_ledger": "own_service"

@@ -304,6 +304,9 @@
               <div v-if="v.release_notes || v.changelog" style="font-size:12px;color:var(--cicd-text-muted);margin-bottom:4px;">
                 {{ v.release_notes || v.changelog }}
               </div>
+              <div v-if="roleNames(v)" data-testid="cicd-version-roles" style="font-size:11px;color:var(--cicd-text-dim);margin-bottom:4px;">
+                {{ tp('agentCicdView.roles.onCard', 'Roles: {names}', { names: roleNames(v) }) }}
+              </div>
               <div style="font-family:var(--cicd-font-mono);font-size:10px;color:var(--cicd-text-muted);display:flex;gap:14px;">
                 <span>{{ fmtDate(v.created_at) }}</span>
                 <span v-if="v.deployment_count != null">{{ v.deployment_count }} deployments</span>
@@ -791,6 +794,11 @@ function getVersionName(versionId?: string) {
   if (!versionId) return null
   const v = cicdStore.versions.find(x => x.id === versionId)
   return v ? `v${v.version}` : null
+}
+
+// V0692 92-M5: the names of the roles a version holds
+function roleNames(v: { artifacts?: Record<string, any> }) {
+  return Object.keys(v.artifacts?.roles || {}).join(', ')
 }
 
 function fmtDate(d: string) {

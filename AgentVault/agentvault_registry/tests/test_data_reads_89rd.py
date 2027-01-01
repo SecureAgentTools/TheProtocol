@@ -134,8 +134,8 @@ SORTED = {
     ("routers/chat.py", "post_share_certificate", "'/api/v1/federation/agora-certificate'"): SMALL,            # one signed certificate
     ("routers/contracts_v2.py", "_relay_to_home", "'/api/v1/federation/contract-command'"): RECEIPT,
     ("routers/exchange.py", "exchange_cast_vote", "'/api/v1/federation/agora-vote'"): RECEIPT,
-    ("routers/exchange.py", "passport_place_order", "'/api/v1/federation/agora-order'"): RECEIPT,
-    ("routers/exchange.py", "passport_place_order", "'/api/v1/federation/agora-order-funded'"): RECEIPT,
+    ("routers/exchange.py", "_passport_order", "'/api/v1/federation/agora-order'"): RECEIPT,
+    ("routers/exchange.py", "_passport_order", "'/api/v1/federation/agora-order-funded'"): RECEIPT,
     ("routers/exchange.py", "passport_order_status", "'/api/v1/federation/agora-order-status'"): SMALL,       # at most 50 orders
     ("routers/exchange.py", "passport_portfolio", "'/api/v1/federation/agora-portfolio'"): SMALL,             # one agent's holdings
     ("routers/federation_ballots.py", "federation_ballot_cast", "'/api/v1/federation/governance/ballots'"): RECEIPT,

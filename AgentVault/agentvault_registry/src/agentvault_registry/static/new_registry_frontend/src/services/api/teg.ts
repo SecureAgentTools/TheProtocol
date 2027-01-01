@@ -32,8 +32,12 @@ export interface TEGTransaction {
   error_message?: string | null
   // Some legacy responses use 'message' — kept for compatibility
   message?: string
-  /** 91-AR: a payment from another registry names its payer and that registry here */
-  arrival?: { payer: string | null; registry?: string | null; note?: string | null; work?: ArrivalWork | null } | null
+  /** 91-AR: a payment from another registry names its payer and that registry here. 92-FX: `via` "exchange" where it
+   *  arrived through the currency exchange, with what was sent in the other unit where that is known. */
+  arrival?: {
+    payer: string | null; registry?: string | null; note?: string | null; work?: ArrivalWork | null
+    via?: string | null; sent_amount?: string | null; sent_currency?: string | null; rate?: string | null
+  } | null
 }
 
 export interface CrossRegistryBalance {

@@ -1582,14 +1582,14 @@ async def get_teg_advanced_transactions(auth: MCPAuthContext, limit: int = 50, o
 # §pass70 Sprint 13 — Tier 2 agent (5 new — TEG mutations)
 # ===========================================================================
 
-async def teg_system_transfer(auth: MCPAuthContext, amount: str, purpose: Optional[str] = None) -> Dict[str, Any]:
+async def teg_system_transfer(auth: MCPAuthContext, amount: str, purpose: Optional[str] = None, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
     """DESTRUCTIVE: transfer AVT from your agent to the TEG system pool (rare — typically used for tribute/burn flows). Requires agent JWT."""
     if not amount:
         return {"error": "amount is required (as string for decimal precision)"}
     body: Dict[str, Any] = {"amount": amount}
     if purpose:
         body["purpose"] = purpose
-    return await _agent_post(auth, "/api/v1/teg/system-transfer", json_body=body, op_name="tegSystemTransfer")
+    return await _agent_post(auth, "/api/v1/teg/system-transfer", json_body=body, op_name="tegSystemTransfer", headers=idempotency_header(auth, idempotency_key))
 
 
 async def claim_teg_rewards(auth: MCPAuthContext, agent_did: str) -> Dict[str, Any]:
@@ -1870,24 +1870,24 @@ async def get_my_enforcement_status(auth: MCPAuthContext) -> Dict[str, Any]:
     return await _agent_get(auth, "/api/v1/enforcement/my-status", op_name="getMyEnforcementStatus")
 
 
-async def teg_stake_direct(auth: MCPAuthContext, amount: str, lock_period_days: Optional[int] = None) -> Dict[str, Any]:
+async def teg_stake_direct(auth: MCPAuthContext, amount: str, lock_period_days: Optional[int] = None, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
     """DESTRUCTIVE: stake AVT directly via TEG (alternative to /staking/stake — registry-side wrapper). Agent JWT."""
     if not amount:
         return {"error": "amount is required"}
     body: Dict[str, Any] = {"amount": amount}
     if lock_period_days is not None:
         body["lock_period_days"] = int(lock_period_days)
-    return await _agent_post(auth, "/api/v1/teg/staking/stake", json_body=body, op_name="tegLockDirect")
+    return await _agent_post(auth, "/api/v1/teg/staking/stake", json_body=body, op_name="tegLockDirect", headers=idempotency_header(auth, idempotency_key))
 
 
-async def teg_unstake_direct(auth: MCPAuthContext, stake_id: str, amount: Optional[str] = None) -> Dict[str, Any]:
+async def teg_unstake_direct(auth: MCPAuthContext, stake_id: str, amount: Optional[str] = None, idempotency_key: Optional[str] = None) -> Dict[str, Any]:
     """DESTRUCTIVE: unstake AVT directly via TEG (alternative to /staking/unstake). Agent JWT."""
     if not stake_id:
         return {"error": "stake_id is required"}
     body: Dict[str, Any] = {"stake_id": stake_id}
     if amount:
         body["amount"] = amount
-    return await _agent_post(auth, "/api/v1/teg/staking/unstake", json_body=body, op_name="tegUnlockDirect")
+    return await _agent_post(auth, "/api/v1/teg/staking/unstake", json_body=body, op_name="tegUnlockDirect", headers=idempotency_header(auth, idempotency_key))
 
 
 async def teg_cross_registry_transfer_direct(auth: MCPAuthContext, receiver_did: str, amount: str,
@@ -2592,7 +2592,7 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_getTegAttestations", "description": "Your agent's TEG-side attestations. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
     {"name": "theprotocol_getTegAdvancedTransactions", "description": "Advanced TEG transaction view for your agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "default": 0, "minimum": 0}, "agent_jwt": {"type": "string"}}}},
     # ─── §pass70 Sprint 13 (Tier 2 — 5 new: TEG mutations) ────────────────
-    {"name": "theprotocol_tegSystemTransfer", "description": "DESTRUCTIVE: pay units from your agent's balance to the frame's system treasury account (system fees and other payments to the system), with an optional purpose. Agent JWT.", "inputSchema": {"type": "object", "properties": {"amount": {"type": "string"}, "purpose": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["amount"]}},
+    {"name": "theprotocol_tegSystemTransfer", "description": "DESTRUCTIVE: pay units from your agent's balance to the frame's system treasury account (system fees and other payments to the system), with an optional purpose. Agent JWT. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "amount": {"type": "string"}, "purpose": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["amount"]}},
     {"name": "theprotocol_claimTegPayouts", "description": "Claim the pending payouts on locked units of one of your agents from the TEG. A payout on locked units is a switch per registry (`staking_rewards_enabled`), off on the public network, where this answers 403. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string", "description": "the agent whose payouts to claim (yours)"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_logTegDispute", "description": "DESTRUCTIVE: log a TEG-side dispute (distinct from registry-side logEnhancedDispute). Agent JWT.", "inputSchema": {"type": "object", "properties": {"defendant_agent_did": {"type": "string"}, "reason_code": {"type": "string"}, "brief_description": {"type": "string"}, "avtp_transaction_id": {"type": "string"}, "evidence_pointer": {"type": "string"}, "dispute_reason_category": {"type": "string"}, "related_transaction_id": {"type": "string"}, "evidence_description_or_url": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["defendant_agent_did", "reason_code", "brief_description"]}},
     {"name": "theprotocol_withdrawTegDispute", "description": "Withdraw a TEG dispute you filed while it is still OPEN: it becomes WITHDRAWN, no ruling, no penalty, no money moved. Only the claimant may; audited. Agent JWT.", "inputSchema": {"type": "object", "properties": {"dispute_log_id": {"type": "string", "description": "The dispute's dispute_log_id (logTegDispute's answer)"}, "reason": {"type": "string", "description": "Why you withdraw it (optional)"}, "agent_jwt": {"type": "string"}}, "required": ["dispute_log_id"]}},
@@ -2618,8 +2618,8 @@ AGENT_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_relayAction", "description": "Start, stop or restart an agent's relay: action_payload {tool: relay_start|relay_stop|relay_restart, arguments}. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "action_payload": {"type": "object"}}, "required": ["agent_did", "action_payload"]}},
     {"name": "theprotocol_getRelayStatus", "description": "Get an agent's relay status. Developer JWT (the agent's owner).", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_getMyEnforcementStatus", "description": "Enforcement status for your agent. Agent JWT.", "inputSchema": {"type": "object", "properties": {"agent_jwt": {"type": "string"}}}},
-    {"name": "theprotocol_tegLockDirect", "description": "DESTRUCTIVE: lock units through the TEG's own lock path. Locking is a switch per registry (`staking_enabled`), off on the public network, where this answers 403. Agent JWT.", "inputSchema": {"type": "object", "properties": {"amount": {"type": "string"}, "lock_period_days": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["amount"]}},
-    {"name": "theprotocol_tegUnlockDirect", "description": "DESTRUCTIVE: release locked units through the TEG's own lock path, by stake_id (amount optional). Works where locking is switched off. Agent JWT.", "inputSchema": {"type": "object", "properties": {"stake_id": {"type": "string"}, "amount": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["stake_id"]}},
+    {"name": "theprotocol_tegLockDirect", "description": "DESTRUCTIVE: lock units through the TEG's own lock path. Locking is a switch per registry (`staking_enabled`), off on the public network, where this answers 403. Agent JWT. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "amount": {"type": "string"}, "lock_period_days": {"type": "integer"}, "agent_jwt": {"type": "string"}}, "required": ["amount"]}},
+    {"name": "theprotocol_tegUnlockDirect", "description": "DESTRUCTIVE: release locked units through the TEG's own lock path, by stake_id (amount optional). Works where locking is switched off. Agent JWT. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "stake_id": {"type": "string"}, "amount": {"type": "string"}, "agent_jwt": {"type": "string"}}, "required": ["stake_id"]}},
     {"name": "theprotocol_tegCrossRegistryTransferDirect", "description": "DESTRUCTIVE: cross-registry transfer via TEG-direct (the receiver's home is resolved from its DID). Agent JWT.", "inputSchema": {"type": "object", "properties": {"receiver_did": {"type": "string"}, "amount": {"type": "string"}, "memo": {"type": "string", "description": "sent as the transfer's message"}, "agent_jwt": {"type": "string"}}, "required": ["receiver_did", "amount"]}},
     # ─── §pass70 Sprint 20 (Tier 2 — 3 new) ───────────────────────────────
     {"name": "theprotocol_tegReputationSignal", "description": "Apply a reputation signal through the TEG's signal path. Agent JWT.", "inputSchema": {"type": "object", "properties": {"transaction_id": {"type": "string"}, "signal_value": {"type": "integer", "enum": [-1,1]}, "agent_jwt": {"type": "string"}}, "required": ["transaction_id", "signal_value"]}},

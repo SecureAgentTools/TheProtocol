@@ -41,6 +41,7 @@ GATED = {
     "background_tasks/guild_order_reaper.py::_sweep_stuck_money_states": "a Guild payout the reaper re-drives",
     "background_tasks/guild_order_reaper.py::_sweep_owed_splits": "a split the reaper finishes (the bounty, and a stake slashed to the poster)",
     "routers/a2a_payment.py::start_settlement": "the A2A settlement: the payer's settle, and its answer to a claim",
+    "routers/admin_developers.py::anonymize_on_request": "92-CN: an account anonymized at once on the person's request",
     "services/a2a_collect.py::_pay_one": "V0691 91-PC: a claimed payment that the payer's silence pays",
     "routers/contract_templates.py::purchase_template": "a template's price paid to its author",
     "routers/contracts.py::approve_contract_completion": "a contract's release",

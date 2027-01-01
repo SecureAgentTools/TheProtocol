@@ -442,3 +442,45 @@ def test_the_operator_pieces_acts_and_words_are_the_ones_the_stacks_table_reads(
     assert [a for a in S.ACTS if a in S.OPERATOR_ACTS] == ["room_line_written", "delegation_withdrawn"]
     assert {S.THERE_IN_ORDER, S.WAITING, S.REFUSED_FIRST, S.ARRIVED_ONCE} == {w for g, t in OP_TABLE.values() for w in g + (t or ())}
     assert all(hasattr(S.Looker, k) for k in OP_TABLE)
+
+
+# ── the acts run while the other side answers nothing (30 December, the first live sleep) ────────
+
+
+def _cards(monkeypatch, a_root="sandbox-a.theprotocol.cloud"):
+    """A's card answers, B's does not: B is off. What the sides' builder reads."""
+    from agentvault_registry.api_tests.federation_suite.treaty import runner
+    from agentvault_registry.services import mcp_tester_targets as tt
+
+    async def read(side):
+        return card("Sandbox A", "sandbox-a.theprotocol.cloud", "https://sandbox-a.theprotocol.cloud", a_root) if side.key == "A" else None
+    monkeypatch.setattr(runner, "_card", read)
+    monkeypatch.setattr(tt, "test_genesis_domains", lambda: ["sandbox-a.theprotocol.cloud"])
+
+
+@pytest.mark.parametrize("kind", ["operator", "short"])
+async def test_an_act_runs_while_the_other_side_is_off(monkeypatch, kind):
+    _cards(monkeypatch)
+    act = "room_line_written" if kind == "operator" else "order_accepted"
+
+    async def fake(ctx, refs):
+        return {"awake": ctx.a.name, "other": ctx.b.key}
+    monkeypatch.setitem(S.ACTS, act, fake)
+    got = await S.run_phase("meanwhile", {"kind": kind, "act": act, "word": "abcdefgh", "refs": {}})
+    assert got == {"awake": "Sandbox A", "other": "B"}
+
+
+@pytest.mark.parametrize("kind", ["operator", "short"])
+async def test_no_act_on_a_network_that_is_not_a_test_one(monkeypatch, kind):
+    _cards(monkeypatch, a_root="theprotocol.cloud")
+    act = "room_line_written" if kind == "operator" else "order_accepted"
+    with pytest.raises(RuntimeError, match="test root"):
+        await S.run_phase("meanwhile", {"kind": kind, "act": act, "word": "abcdefgh", "refs": {}})
+
+
+@pytest.mark.parametrize("phase", ["leave", "look", "end"])
+async def test_every_other_phase_still_asks_both_cards(monkeypatch, phase):
+    _cards(monkeypatch)
+    payload = {"kind": "operator", "word": "abcdefgh", "piece": "room_lines", "refs": {}}
+    with pytest.raises(RuntimeError, match="public card could not be read"):
+        await S.run_phase(phase, payload)

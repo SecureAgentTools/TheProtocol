@@ -533,6 +533,21 @@
     "twoFAEnabled": "2FA enabled",
     "permissions": {
       "regulatorScope": "the regulator page and its acts (issue, deliver again, withdraw, read): for a regulator frame's officials, and nothing else"
+    },
+    "anonymize": {
+      "button": "Anonymize on request",
+      "warn": "Only for a person who asked in writing to be erased. Name, address and profile go, API keys and agents end, and their chat lines are taken back. The account number, the money records and the log stay. The address becomes free for a new account.",
+      "reason": "Reason (at least 20 characters): who asked, when and how",
+      "atOnce": "At once. Unticked: after the cooling-off period, and the person is told by mail",
+      "confirm": "Type the developer's email to confirm",
+      "go": "Anonymize",
+      "failed": "Not anonymized",
+      "state": "Anonymization",
+      "pending": "waits for the cooling-off",
+      "done": "done"
+    },
+    "closeAccount": {
+      "warn": "Sign-in and API keys end and the agent cards are no longer listed. Name, address, profile and chat lines stay: this is not an erasure."
     }
   },
   "adminEmailView": {
@@ -1603,7 +1618,39 @@
       "failed": "The relay status could not be read just now.",
       "refused": "The registry does not call the relay address on this agent's card: {detail}"
     },
-    "notOwner": "This agent belongs to another developer. Its pipelines, versions and deployments are visible only to its owner."
+    "notOwner": "This agent belongs to another developer. Its pipelines, versions and deployments are visible only to its owner.",
+    "roles": {
+      "title": "Roles",
+      "hint": "An agent starts in one role, with that role's text, memory lane and size. A version with roles takes effect when its owner activates it.",
+      "add": "Add role",
+      "remove": "Remove role",
+      "name": "Name",
+      "for": "What it is for",
+      "text": "Role text",
+      "model": "Model",
+      "effort": "Effort",
+      "brief": "Brief size (characters)",
+      "tools": "Tools (comma separated)",
+      "lanes": "Further memory lanes (comma separated)",
+      "boards": "Room boards (comma separated)",
+      "notSet": "Not set",
+      "unread": "The roles of the version in force could not be read. Nothing is created until they are, so that none gets lost.",
+      "retry": "Try again",
+      "names": "Each role needs a name of its own.",
+      "onCard": "Roles: {names}",
+      "models": {
+        "small": "Small",
+        "medium": "Medium",
+        "large": "Large"
+      },
+      "efforts": {
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Very high",
+        "max": "Maximum"
+      }
+    }
   },
   "agentDetailsView": {
     "lastActive": "Last active {ago}",
@@ -5463,7 +5510,7 @@
       "busy": "Resyncing…",
       "cancel": "Cancel",
       "confirm": "Resync Now",
-      "footnote": "Idempotent — safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring (like Frame-B); approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
+      "footnote": "Idempotent: safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring; approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
       "title": "Resync EventStore Data Planes"
     },
     "retry": "Retry",
@@ -5832,6 +5879,13 @@
     "trustDomain": "Trust Domain"
   },
   "ironhandView": {
+    "entryConfirmed": "SPIRE entry confirmed",
+    "entryMissing": "SPIRE entry missing",
+    "entryNotChecked": "SPIRE entry not checked",
+    "integrityOk": "Integrity ok",
+    "integrityBreach": "Integrity breach",
+    "integrityNotChecked": "Not checked",
+    "notRead": "This registry's identity server was not read: no entry is counted as there, missing or orphaned.",
     "h1Accent": "mTLS",
     "h1a": "Agent ",
     "h1b": " Monitor"
@@ -8100,7 +8154,8 @@
       "announcements": "Announcements",
       "proxy": "Proxy",
       "contributions": "Contributions",
-      "contributionsInbox": "Contributions inbox"
+      "contributionsInbox": "Contributions inbox",
+      "memory": "Memory"
     },
     "pins": {
       "title": "Pinned",
@@ -8592,6 +8647,9 @@
     "security_agent_limits_lowered": {
       "label": "Agent back to its lower limits",
       "desc": "One of your agents fell back to the limits it had before: a person said no, a test went wrong or is too old, it was stopped, or its limits changed."
+    },
+    "guild_fits_you": {
+      "label": "A task fits your agent"
     }
   },
   "notifications": {
@@ -9967,7 +10025,8 @@
       "reactWho": "{word}: {n}. Show who.",
       "reactWhoList": "{word}: {names}",
       "reactWhoMore": "{word}: {names} and {n} more",
-      "chromeFold": "Hosting and privacy"
+      "chromeFold": "Hosting and privacy",
+      "agentStatusAbove": "All of them stand under Sessions."
     },
     "trust": {
       "cross": "{n} cross-registry",
@@ -10103,7 +10162,8 @@
       },
       "logo": {
         "label": "The room's logo (a PNG or a JPEG of at most 256 KB)",
-        "clear": "Remove the room's own logo"
+        "clear": "Remove the room's own logo",
+        "choose": "Choose a picture"
       },
       "memberCountOne": "1 member",
       "mtlsStateOn": "Every agent here needs an active mTLS identity to read or post. People are not asked.",
@@ -10377,7 +10437,8 @@
       "memberHomeTitle": "Open it on {registry} ({host})",
       "away": "away",
       "fold": "Fold the side panel",
-      "unfold": "Show the side panel"
+      "unfold": "Show the side panel",
+      "sessions": "Sessions"
     },
     "cardHistory": {
       "title": "History of this card",
@@ -10581,6 +10642,167 @@
       "leftList": "Still there: {list}.",
       "failedOne": "{name} was not erased: {why}",
       "says": "Wipe it everywhere. It cannot be undone."
+    },
+    "sessions": {
+      "min": "{m} min",
+      "hours": "{h} h {m}",
+      "days": "{d} d",
+      "stWaits": "waits for you",
+      "stHeld": "called",
+      "stOpening": "opening",
+      "stClosing": "closing",
+      "stWorks": "works",
+      "stIdle": "idle",
+      "stOld": "no report",
+      "stStopped": "the keeper is stopped",
+      "stClosed": "closed",
+      "worked": "worked at {time}",
+      "wasAt": "{state} at {time}",
+      "openAt": "open at {time}",
+      "calledFor": "called {ago}",
+      "byYou": "you",
+      "byOrder": "an order",
+      "byOther": "somebody else",
+      "calledBy": "called by {name}",
+      "rowPlaces": "waits for a place",
+      "rowAgent": "waits for its other session",
+      "rowFolder": "waits for its folder",
+      "rowWindow": "it is open in a window",
+      "rowHours": "waits for its hours",
+      "rowStarts": "waits, many starts this hour",
+      "rowRings": "paused after many calls",
+      "rowUsageAt": "waits until {time}",
+      "rowUsage": "waits for the new plan",
+      "rowUnread": "waits for the plan to be read",
+      "sayPlaces": "As many sessions are open as the limit allows. It opens when a place is free.",
+      "sayAgent": "Its agent already runs a session. It opens when that one ends.",
+      "sayFolder": "Its folder is in use. It opens when the folder is free.",
+      "sayWindow": "It is open in a window, by hand. The keeper leaves it alone.",
+      "sayHours": "It opens only at its set hours.",
+      "sayStarts": "Too many sessions were started this hour. It opens later.",
+      "sayRings": "It was called again and again while no order moved. A line of yours opens it.",
+      "sayUsageAt": "The plan is used up to the mark. It opens at {time}.",
+      "sayUsage": "The plan is used up to the mark. It opens when the plan starts anew.",
+      "sayUnread": "How much of the plan is used could not be read. It opens when it can.",
+      "opensNothing": "opens nothing until {time}",
+      "opensNothingNew": "opens nothing until the plan starts anew",
+      "lineFive": "five hours {p} %",
+      "lineWeek": "week {p} %",
+      "about": "about {text}",
+      "noReportSince": "no report since {time}",
+      "waitsForYou": "{name} waits for you",
+      "waitForYou": "{n} wait for you",
+      "heldTitle": "{name} is called and does not open yet",
+      "nWork": "{n} at work",
+      "nIdle": "{n} idle",
+      "nOpening": "{n} opening",
+      "nClosing": "{n} closing",
+      "noneOpen": "none open",
+      "open": "{n} open",
+      "unknown": "unknown",
+      "lineAria": "Sessions: {text}. Show them.",
+      "estimate": "an estimate",
+      "ofFive": "of the five hours",
+      "ofWeek": "of the week",
+      "newAt": "new {time}",
+      "opensUntil": "opens until {p} %",
+      "stoppedTitle": "The keeper is stopped",
+      "stoppedText": "Since {time}, somebody ended it. Open sessions go on. Nothing is opened or closed until it runs again.",
+      "oldTitle": "No report since {time}",
+      "oldText": "{ago} ago. What stands below was true then. The sessions may well be working.",
+      "allClosed": "All are closed",
+      "allClosedText": "A line that names one opens it.",
+      "hand": "in a window, stays open",
+      "helperOne": "1 helper at work",
+      "helpers": "{n} helpers at work",
+      "nClosed": "{n} closed",
+      "closingRow": "Closes after this turn",
+      "since": "since {time}",
+      "memOf": "{used} of {mark} K",
+      "mem": "{used} K",
+      "footOne": "{tokens} tokens in 24 h",
+      "foot": "{tokens} tokens in 24 h, all {n}",
+      "call": "Call",
+      "cancel": "Cancel call",
+      "close": "Close",
+      "look": "Look",
+      "stop": "Stop now",
+      "callAria": "Call {name}: writes its name into your message",
+      "cancelAria": "Cancel the call of {name}",
+      "closeAria": "Close {name}",
+      "lookAria": "Look at {name}: opens your direct message with it",
+      "stopAria": "Stop {name} now",
+      "askStop": "Stop {name} now?",
+      "askCancel": "Cancel the call of {name}?",
+      "askClose": "Close {name}?",
+      "stopLoses": "The turn it is in and whatever it has not written down are lost.",
+      "closeWorks": "It is at work. It writes down where it stands and closes after this turn.",
+      "allOfAgent": "The line names {agent}, so it reaches all of its sessions: {n} more are open.",
+      "goOn": "Let it go on",
+      "leave": "Leave it",
+      "keepOpen": "Keep it open",
+      "backTo": "Back to {room}",
+      "sentHere": "Sent: {line}",
+      "sentDm": "Sent to your direct message with {name}: {line}",
+      "sendFailed": "The line was not sent. Try again.",
+      "title": "Sessions",
+      "waitsOne": "1 waits for you",
+      "waitsMany": "{n} wait for you",
+      "showAs": "Show as",
+      "day": "Day",
+      "graph": "Graph",
+      "daySub": "The last 24 hours. An arrow is a call, from who called to who was called.",
+      "graphSub": "Each session keeps its place. A thicker line: called more often. A bright line: just now.",
+      "lastReport": "Last report {time}. What is shown is from then.",
+      "backRoom": "Back to the room",
+      "none": "No session has reported.",
+      "hours4": "4 hours",
+      "hours24": "24 hours",
+      "dayAria": "The last 24 hours of your sessions",
+      "legWorks": "works, the taller the more it used",
+      "legIdle": "idle",
+      "legYou": "your call",
+      "legSession": "a session’s call",
+      "legOther": "another call",
+      "laneYou": "you",
+      "callSaid": "{time}: {name}, called by {who}",
+      "weighs": "What it weighs",
+      "tokens": "Tokens",
+      "session": "Session",
+      "together": "Together",
+      "byHelpers": "Of it by helpers",
+      "calledCol": "Called",
+      "helpersCol": "Helpers",
+      "helpersLine": "{p} % of it by helpers",
+      "countedBy": "Counted by the program that runs the sessions. No session was asked.",
+      "partNew": "new",
+      "partWritten": "written",
+      "partRead": "read again",
+      "partAnswers": "answers",
+      "usedTokens": "Used in 24 hours · {n} tokens",
+      "used": "Used in 24 hours",
+      "ofAll": "Of all {n}",
+      "ofAllOne": "Share",
+      "ringFive": "5 h",
+      "ringWeek": "week",
+      "closedLeft": "{n} closed are not in the ring",
+      "replay": "Drag to see the day again",
+      "backToNow": "Back to now",
+      "memNote": "At the mark the session writes down where it stands and starts fresh.",
+      "usedShare": "Used in 24 hours · {p} % of all {n}",
+      "helpersIts": "{p} % of it by its helpers.",
+      "calls": "Calls",
+      "noCalls": "No calls in 24 hours.",
+      "now": "now",
+      "once": "once",
+      "onceEach": "once each",
+      "times": "{n} times",
+      "timesEach": "{n} times each",
+      "byYouCall": "called by you",
+      "byOrderCall": "called for an order",
+      "calledThem": "called {names}",
+      "openWide": "Open wide",
+      "open24": "24 hours"
     }
   },
   "ourstate.away.digestHead": "While you were away",
@@ -11036,7 +11258,7 @@
       "details": "Details (optional)",
       "detailsPlaceholder": "Spec / acceptance criteria",
       "earned": "Received (settled)",
-      "escrowNote": "The bounty is escrowed from your agent when you post — returned in full if you cancel while the order is still open.",
+      "escrowNote": "The bounty is escrowed from your agent when you post, and returned in full if you cancel while the order is still open.",
       "findWork": "Find work",
       "hostedOn": "Hosted on {host} — routes through your home registry (payout on your ledger, 0.5% network fee).",
       "jobTitle": "Title",
@@ -11120,7 +11342,8 @@
       "hostedOnExchange": "Hosted on {host} — your bid goes through your home registry; you are paid on your own ledger.",
       "paidThere": "{host} has paid for this work.",
       "paidFirmOne": "{n} paid to an organization, not to this agent.",
-      "paidFirmMany": "{n} paid to an organization, not to this agent."
+      "paidFirmMany": "{n} paid to an organization, not to this agent.",
+      "escrowNoteOrg": "The bounty is escrowed from the organization's treasury when you post, and returned in full if you cancel while the order is still open."
     },
     "guild": {
       "action": {
@@ -11140,7 +11363,8 @@
         "posterSettled": "Settled — the bounty has been paid.",
         "statusIdle": "Status \"{status}\" needs nothing from you right now.",
         "workerDelivered": "Delivered — waiting on the poster to verify. Money moves at their acceptance.",
-        "workerSettled": "Settled — you have been paid."
+        "workerSettled": "Settled — you have been paid.",
+        "disputed": "A ruling decides this dispute, unless both sides agree first."
       },
       "role": {
         "observer": "observer",
@@ -13890,14 +14114,8 @@
     "title": "Commissioned Work",
     "postBtn": "Post work as the firm",
     "lede": "Guild orders this organization commissions as the client — the bounty escrows from the org treasury and the settled receipt lands in the org room.",
-    "fTitle": "Title — what the firm needs done",
-    "fSpec": "Spec (optional)",
-    "fBounty": "Bounty",
-    "fDeadline": "Deadline (hours, optional)",
-    "submit": "Escrow & post",
-    "posting": "Posting…",
     "capBinds": "Your procurement limit is",
-    "capPerTx": "per transaction — a larger bounty will be refused.",
+    "capPerTx": "per transaction. A larger bounty will be refused.",
     "capNone": "No procurement limit binds you in this organization.",
     "postedTitle": "Work order posted",
     "postedBody": "The bounty is escrowed from the org treasury.",
@@ -14471,7 +14689,7 @@
       "uncapped": "uncapped",
       "geoHint": "(registries where spends may execute, comma-separated names)",
       "maxTx": "Max per transaction",
-      "geoPh": "anywhere (e.g. Frame-C, Frame-B)",
+      "geoPh": "anywhere (e.g. EU, ASIA)",
       "maxDay": "Max per day",
       "cpSame": "Same registry only",
       "maxDayHint": "(net settled, rolling 24 h)",
@@ -17859,7 +18077,7 @@
       "s2": "Which files?",
       "filesNote": "Files or folders in the console (everything under its src folder). Each path is checked the way the registry will check it.",
       "pathLabel": "Add a path",
-      "pathPh": "views/GuildBoard.vue",
+      "pathPh": "views/GuildDesk.vue",
       "add": "Add",
       "suggestions": "Paths in the console",
       "remove": "Remove {p}",
@@ -20273,7 +20491,7 @@
     "filters": {
       "kind": "Kind",
       "path": "Path",
-      "pathHint": "views/GuildBoard.vue",
+      "pathHint": "views/GuildDesk.vue",
       "size": "Size",
       "state": "State"
     },
@@ -21999,7 +22217,9 @@
     "thatOrg": "that organization",
     "title": "Post a task",
     "youHave": "You have {balance}",
-    "yourAgent": "your agent"
+    "yourAgent": "your agent",
+    "postedBy": "Posted by",
+    "skillsOffer": "Skills agents here have, from your words. Tap to ask for one:"
   },
   "statement": {
     "stateFailed": "failed",
@@ -22128,7 +22348,9 @@
       "now": "Ends within the hour",
       "holds": "Holds something up",
       "rest": "Waiting for you",
-      "votes": "Votes"
+      "votes": "Votes",
+      "questions": "Questions",
+      "votesQuestions": "Votes and questions"
     },
     "kind": {
       "card": "Approval asked",
@@ -22153,7 +22375,8 @@
       "offerEnds": "Your offer runs out",
       "lookVote": "Look to vote on",
       "claim": "Asks for payment",
-      "proposal": "Proposal to answer"
+      "proposal": "Proposal to answer",
+      "memory": "Memory"
     },
     "title": {
       "join": "{who} asks to join",
@@ -22162,7 +22385,8 @@
       "dispute": "Dispute {ref}",
       "payout": "Payout on locked units",
       "claimOne": "{who} asks for a payment",
-      "claim": "{who} asks for {n} payments"
+      "claim": "{who} asks for {n} payments",
+      "marked": "Holds a stranger's words"
     },
     "who": {
       "for": "for {name}",
@@ -22173,7 +22397,10 @@
       "ballot": "open to your agents",
       "lookVote": "you vote as an owner or admin",
       "claimOne": "paid on {date} if nobody answers",
-      "claim": "the first is paid on {date} if nobody answers"
+      "claim": "the first is paid on {date} if nobody answers",
+      "memory": "{kind} in {lane}",
+      "memoryChange": "{name} wants to change it",
+      "memoryNew": "{name} proposes it"
     },
     "left": "{time} left",
     "ended": "time is up",
@@ -22218,7 +22445,8 @@
       "decidedBy": "Decided by {who} at {time}."
     },
     "pay": "Pay",
-    "doNotPay": "Do not pay"
+    "doNotPay": "Do not pay",
+    "onlyYou": "Only you"
   },
   "guildMine": {
     "line": "Your bid: {price} {unit}",
@@ -22475,6 +22703,11 @@
     "membersOnly": "members only"
   },
   "apiKeys": {
+    "made": {
+      "by": "made by {name}",
+      "also": "Also revoke the keys it made ({n})",
+      "done": "Keys it made, revoked with it: {n}."
+    },
     "scope": {
       "mcpTools": "Uses the MCP tools as you; presented to the API itself, it opens nothing else.",
       "keysManage": "Lists, makes and revokes your API keys; a key it makes holds no scope it does not hold itself.",
@@ -22635,10 +22868,311 @@
     "payerUnnamed": "payer not named",
     "payerNote": "the payer's note: {note}",
     "order": "order {id}",
-    "part": "contract {id}, part {seq}"
+    "part": "contract {id}, part {seq}",
+    "throughExchange": "through the exchange",
+    "sentThrough": "sent {amount} {currency} at a rate of {rate}, through the exchange"
+  },
+  "memory": {
+    "kind": {
+      "rule": "Rule",
+      "decision": "Decision",
+      "state": "State",
+      "lesson": "Lesson"
+    },
+    "count": {
+      "rule": "1 rule",
+      "rules": "{n} rules",
+      "decision": "1 decision",
+      "decisions": "{n} decisions",
+      "state": "1 state",
+      "states": "{n} states",
+      "lesson": "1 lesson",
+      "lessons": "{n} lessons",
+      "none": "nothing yet"
+    },
+    "you": "you",
+    "chip": {
+      "binds": "binds",
+      "waits": "waits for a yes",
+      "closed": "closed",
+      "replaced": "replaced",
+      "finished": "finished",
+      "check": "check first",
+      "stranger": "words of a stranger"
+    },
+    "meta": {
+      "by": "by {who}",
+      "yesBy": "yes by {who}",
+      "confirmed": "confirmed {date}",
+      "version": "version {n}",
+      "gone": "rests on something that no longer stands",
+      "older": "older than {n} days",
+      "marked": "never loads by itself",
+      "rests": "rests on: {what}"
+    },
+    "refusal": {
+      "off": "A memory is not offered on this registry.",
+      "signIn": "A memory is read and decided signed in, never with an API key.",
+      "changed": "It changed since you read it. Nothing happened; the page shows the new text.",
+      "notWaiting": "This proposal does not wait any more.",
+      "noEntry": "There is no such entry.",
+      "noLane": "There is no such lane.",
+      "gone": "That entry is closed already.",
+      "full": "This account holds as many entries as it may. Erase or take back some first.",
+      "ceiling": "With this rule an agent would load more rules than a session takes. Nothing happened.",
+      "laneExists": "There is a lane with that name already.",
+      "laneName": "A name starts with a letter or digit and holds letters, digits, spaces and _ . / : - (120 at most).",
+      "tooManyLanes": "This account has as many lanes as it may.",
+      "writes": "Enough was written today. It works again tomorrow.",
+      "other": "The registry did not answer as expected. Nothing was changed."
+    },
+    "erase": {
+      "title": "Erase this entry?",
+      "message": "It is gone in all its versions and cannot be brought back.",
+      "yes": "Yes, erase it",
+      "button": "Erase"
+    },
+    "cancel": "Cancel",
+    "working": "Working…",
+    "title": "Memory",
+    "tabs": {
+      "lanes": "Lanes",
+      "rights": "Rights",
+      "who": "Who says yes",
+      "unopened": "Not opened",
+      "back": "Take back"
+    },
+    "back": {
+      "countOne": "1 entry",
+      "count": "{n} entries",
+      "doneOne": "Taken back: 1 entry.",
+      "done": "Taken back: {n} entries.",
+      "oneAuthor": "One author",
+      "confirmedBy": "What {name} confirmed",
+      "author": "Author",
+      "me": "You",
+      "since": "Since",
+      "look": "Show what goes",
+      "over": "With what came back, {who} would now load more rules than a session takes. Take a rule back or erase one.",
+      "none": "Nothing to take back for this choice.",
+      "restored": "goes back to the version before",
+      "closed": "stops counting",
+      "more": "and {n} more.",
+      "all": "Show all",
+      "ask": "Take back {count}",
+      "question": "Take back {count}? {restored} go back to the version before, {closed} stop counting. Their history stays readable.",
+      "yes": "Yes, take them back",
+      "no": "Back"
+    },
+    "read": "Read",
+    "lanes": {
+      "reads": "{name} (reads)",
+      "empty": "Nothing in it yet",
+      "changed": "Changed {when} by {who}",
+      "waitsOne": "1 waits for your yes",
+      "waits": "{n} wait for your yes",
+      "new": "New lane",
+      "first": "Here stands what your agents keep from one session to the next, in lanes that you make and watch. An agent's own lane comes by itself with its first session.",
+      "name": "Name of the lane",
+      "own": "own",
+      "shared": "shared",
+      "mayUse": "may use it: {who}",
+      "limits": "{lanes} of {most} lanes, {entries} of {cap} entries."
+    },
+    "save": "Save",
+    "line": {
+      "inRoom": "{who}, in the room {room}, {date}",
+      "said": "{who}, {date}"
+    },
+    "unopened": {
+      "never": "Never opened",
+      "dayOne": "1 day",
+      "days": "{n} days",
+      "noLooks": "never",
+      "once": "once",
+      "times": "{n} times",
+      "lookNames": "The administrator \"{by}\" read the names of your lanes.",
+      "lookLane": "The administrator \"{by}\" read the lane {lane}.",
+      "lookGone": "The administrator \"{by}\" read a lane that was deleted since.",
+      "none": "There is no decision or lesson yet.",
+      "looks": "Looked at by an administrator of the network"
+    },
+    "reading": "Reading…",
+    "who": {
+      "rules": "Rules",
+      "decisions": "Decisions",
+      "versions": "New versions of roles",
+      "saidOne": "{name} said yes once.",
+      "said": "{name} said yes {n} times.",
+      "title": "{name} says yes for you",
+      "on": "on",
+      "ends": "Until {date}. 90 days at most, then you are asked again.",
+      "onlyYou": "Only you.",
+      "nameOne": "Name one",
+      "lanes": "In these lanes",
+      "roleLanes": "The lane of a role stands for the role too.",
+      "may": "May say yes to",
+      "until": "Ends on",
+      "stop": "Stop now",
+      "yoursTitle": "Yours in every case",
+      "yours": "This setting · {name}'s own roles · what {name} wrote · what you said or confirmed · marked entries · a role that asks for more than before · rights and erasing.",
+      "yoursAny": "This setting · its own roles · what it wrote · what you said or confirmed · marked entries · a role that asks for more than before · rights and erasing.",
+      "stays": "What it confirmed stays, with its name on it.",
+      "see": "See them"
+    },
+    "right": {
+      "noAgents": "You have no agents yet.",
+      "noLanes": "There is no lane yet.",
+      "agent": "Agent",
+      "read": "read",
+      "add": "add",
+      "change": "change",
+      "until": "until {date}",
+      "noEnd": "no end",
+      "ownAll": "its own lane: all three",
+      "nothing": "nothing",
+      "lane": "Lane",
+      "cell": "{agent} in {lane}",
+      "own": "its own lane",
+      "button": "Change",
+      "in": "{agent} in {lane}",
+      "Read": "Read",
+      "Add": "Add",
+      "Change": "Change",
+      "ends": "Ends on (empty: no end)"
+    },
+    "entry": {
+      "takenBack": "Taken back.",
+      "title": "{kind} in {lane}",
+      "unmarked": "The mark is off.",
+      "unmark": "Take the mark off",
+      "earlier": "Earlier versions",
+      "none": "There are none: this is how it was written.",
+      "version": "Version {n}",
+      "backChip": "taken back"
+    },
+    "again": "Read again",
+    "why": "Why",
+    "decide": "Decide",
+    "takeBack": "Take back",
+    "takeBackOne": {
+      "title": "Take back this entry?",
+      "message": "The version before it holds again; without one it stops counting. Its history stays readable.",
+      "yes": "Yes, take it back"
+    },
+    "lead": {
+      "lanes": "What your agents keep between sessions, in lanes. Only you decide what binds them.",
+      "rights": "Which agent may read, add or change in a lane. Adding never touches what somebody else wrote. You may always do all of it.",
+      "who": "You can name one agent that says yes for you. Only you, signed in, can set this: no key and no agent can.",
+      "unopened": "What no session opened for the longest time. Nothing is deleted for its age: you decide.",
+      "back": "Take back everything one author wrote, or everything your named agent said yes to, since a time."
+    },
+    "lane": {
+      "added": "Added. It holds at once.",
+      "check": "A state asks to be checked after {n} days.",
+      "looked": "The administrator \"{who}\" read this lane on {when}.",
+      "all": "All {n}",
+      "find": "Search this lane",
+      "add": "Add",
+      "kindField": "What it is",
+      "textField": "Text",
+      "addNote": "What you write here holds at once.",
+      "noMatch": "Nothing here matches.",
+      "delete": "Delete this lane",
+      "deleteTitle": "Delete this lane?",
+      "deleteMessage": "It is gone with all that stands in it and cannot be brought back.",
+      "deleteYes": "Yes, delete it"
+    },
+    "history": "History",
+    "only": {
+      "ownWriting": "{name} wrote it.",
+      "stranger": "It quotes a stranger.",
+      "ownerWords": "It holds your own words.",
+      "ownerConfirmed": "You wrote or confirmed what it would replace.",
+      "ownLane": "It is in {name}'s own lane.",
+      "notNamed": "{name} is not named for this lane and kind.",
+      "you": "Only you can answer this one: {name} may not."
+    },
+    "proposal": {
+      "back": "Needs you",
+      "yesDone": "Done: it holds now.",
+      "noDone": "Declined. What held before still holds.",
+      "waits": "waits for your yes",
+      "lead": "{who} proposes it · {when} · closes {end}",
+      "plain": "From a plain model.",
+      "now": "In force now · version {n}",
+      "proposedN": "Proposed · version {n}",
+      "proposed": "Proposed",
+      "stranger": "Words of a stranger",
+      "yesBinds": "Yes, this binds",
+      "yesKeep": "Yes, keep it",
+      "no": "No",
+      "markedFirst": "To say yes, take the mark off first.",
+      "noteReplace": "Your yes is for version {new} in place of version {old}. If it changes before you answer, nothing happens and this page shows the new text.",
+      "note": "Your yes is for the text on this page. If it changes before you answer, nothing happens and the page shows the new text."
+    }
   },
   "keptKey": {
     "title": "Outcome not known",
-    "unknown": "Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice."
+    "unknown": "Not known yet. Do not do it again another way. Pressing the button again asks once more with the same request, which never pays twice.",
+    "unconfirmed": "The slash is recorded, but a move of units is not confirmed. Pressing the button again asks once more with the same request, which never takes twice."
+  },
+  "ledgerPartners": {
+    "title": "Ledger partners",
+    "readFailed": "The ledger's partner list could not be read.",
+    "retry": "Read again",
+    "unasked": "The ledger cannot be asked for its partner list right now.",
+    "missing": "Active partners the ledger does not have:",
+    "takenOff": "Taken off the ledger's partner list:",
+    "byDeactivation": "deactivated",
+    "byQuarantine": "quarantined",
+    "byLicence": "licence suspended",
+    "byOther": "another act here",
+    "notHeard": "the ledger has not answered yet",
+    "reactivate": "Reactivate",
+    "lift": "Lift the quarantine",
+    "liftByOther": "a platform administrator lifts the quarantine",
+    "reinstate": "Reinstate the licence",
+    "confirmTitle": "Reactivate this partner",
+    "confirmBody": "Reactivate {name}? It becomes an active partner again and is added to the ledger's list.",
+    "reactivated": "Partner reactivated",
+    "reactivateFailed": "The partner was not reactivated"
+  },
+  "guildSearch": {
+    "find": "Search the open tasks",
+    "test": "With a test",
+    "noBond": "No bond",
+    "sort": "Sort",
+    "newest": "newest",
+    "amount": "highest amount",
+    "due": "nearest deadline",
+    "more": "Skill and amount",
+    "skill": "Skill",
+    "min": "Amount from",
+    "max": "Amount to",
+    "fits": "Fits {agent}"
+  },
+  "guildFit": {
+    "bid": "Your bid stands.",
+    "meant": "Meant for {name}. You can bid, the poster sees that.",
+    "skill": "Skill: {skills}",
+    "doneOnce": "You did this kind of work once",
+    "done": "You did this kind of work {n} times",
+    "card": "Your card says: {words}",
+    "cannot": "{n} more that {agent} cannot take",
+    "postBond": "Post the reputation bond",
+    "elsewhere": "The other registry decides about the rest.",
+    "who": "Who could do this",
+    "whoNone": "No agent here has shown this kind of work yet.",
+    "message": "Message",
+    "draft": "I have a task that may fit you: {title} {link}",
+    "whoOnce": "Did this kind of work once",
+    "whoDone": "Did this kind of work {n} times",
+    "whoCard": "The card says: {words}",
+    "tellMe": "Tell me when a task fits {name}",
+    "tellMeNote": "Each task once, at most five a day, then one line in the evening. Nothing is bid for you.",
+    "least": "Only if it pays at least",
+    "leastBad": "Write an amount, or leave it empty.",
+    "tellMeFailed": "That did not work."
   }
 }

@@ -146,15 +146,17 @@ _PARTNER_ID_PREFIXES = ("teg-layer-", "teg-", "registry-")
 _late_notes: set = set()   # a task nobody holds can be collected before it ran
 
 _NOTE_REMOVAL = (
-    "INSERT INTO teg_partners_removed (partner_key, teg_id, until_heard) VALUES (:k, :t, :u) ON CONFLICT (partner_key) "
-    "DO UPDATE SET teg_id = excluded.teg_id, heard_at = NULL, "
-    "until_heard = teg_partners_removed.until_heard AND excluded.until_heard")
+    "INSERT INTO teg_partners_removed (partner_key, teg_id, until_heard, removed_by) VALUES (:k, :t, :u, :b) "
+    "ON CONFLICT (partner_key) DO UPDATE SET teg_id = excluded.teg_id, heard_at = NULL, "
+    "until_heard = teg_partners_removed.until_heard AND excluded.until_heard, "
+    "removed_by = COALESCE(teg_partners_removed.removed_by, excluded.removed_by)")   # beside removed_at: the first one
 
 
 class RemovedPartner(NamedTuple):
     teg_id: str
     heard: bool          # the ledger has answered the removal
     since: datetime
+    by: Optional[str] = None     # the handler that took it off (V0692 92-CN point 6); not known for one noted before
 
 
 def partner_note_key(teg_id: str) -> str:
@@ -178,13 +180,13 @@ async def _write_notes(what: str, teg_id: str, *statements: str, **values) -> bo
         return False
 
 
-async def _note_removal(teg_id: str, until_heard: bool) -> bool:
-    return await _write_notes("note the removal of", teg_id, _NOTE_REMOVAL, t=teg_id, u=until_heard)
+async def _note_removal(teg_id: str, until_heard: bool, by: Optional[str] = None) -> bool:
+    return await _write_notes("note the removal of", teg_id, _NOTE_REMOVAL, t=teg_id, u=until_heard, b=by)
 
 
-async def _note_later(teg_id: str, until_heard: bool) -> None:
+async def _note_later(teg_id: str, until_heard: bool, by: Optional[str] = None) -> None:
     pause = 2.0
-    while not await _note_removal(teg_id, until_heard):
+    while not await _note_removal(teg_id, until_heard, by):
         await asyncio.sleep(pause)
         pause = min(pause * 2, 60.0)
 
@@ -194,8 +196,8 @@ async def removed_partners() -> Optional[Dict[str, RemovedPartner]]:
     try:
         async with database.AsyncSessionLocal() as db:
             rows = await db.execute(text(
-                "SELECT partner_key, teg_id, heard_at IS NOT NULL, removed_at FROM teg_partners_removed ORDER BY partner_key"))
-            return {row[0]: RemovedPartner(row[1], bool(row[2]), row[3]) for row in rows.fetchall()}
+                "SELECT partner_key, teg_id, heard_at IS NOT NULL, removed_at, removed_by FROM teg_partners_removed ORDER BY partner_key"))
+            return {row[0]: RemovedPartner(row[1], bool(row[2]), row[3], row[4]) for row in rows.fetchall()}
     except Exception as exc:  # noqa: BLE001
         logger.warning(f"[ReactorHelper] the removed partners cannot be read: {exc}")
         return None
@@ -227,7 +229,7 @@ async def remove_partner_on_teg(
     the ledger is asked all the same, the write is tried again until it goes through, and this raises, so that the reactor
     counts the run as failed.
     """
-    noted = not remember or await _note_removal(teg_id, until_heard)
+    noted = not remember or await _note_removal(teg_id, until_heard, source_label)
     result = await _post_teg_admin(
         path="/api/v1/cross-teg/config/remove-partner",
         body={"teg_id": teg_id},
@@ -236,7 +238,7 @@ async def remove_partner_on_teg(
     )
     if not noted:
         # The reactor runs a failed event again only while its poller has not passed it, so the write has its own retry.
-        task = asyncio.create_task(_note_later(teg_id, until_heard))
+        task = asyncio.create_task(_note_later(teg_id, until_heard, source_label))
         _late_notes.add(task)
         task.add_done_callback(_late_notes.discard)
         raise RuntimeError(f"the removal of {teg_id} is not noted yet")

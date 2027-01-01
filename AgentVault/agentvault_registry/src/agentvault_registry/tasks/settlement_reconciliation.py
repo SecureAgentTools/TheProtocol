@@ -29,6 +29,7 @@ from agentvault_registry.database import AsyncSessionLocal
 from agentvault_registry.models import CrossRegistrySettlement, PeerRegistry
 from agentvault_registry.config import settings
 from agentvault_registry.identity import svid_client
+from agentvault_registry.services import ruling_amount
 
 logger = logging.getLogger(__name__)
 
@@ -123,9 +124,19 @@ async def _reconcile_single_settlement(db: AsyncSession, settlement: CrossRegist
         logger.debug(f"Settlement {settlement.id}: not decided this round, the event store could not be read ({e})")
         return UNVERIFIED
 
+    # Check 1: the DisputeSlash read above (lost callback recovery). V0692 92-CN: before the expiry, so a slash
+    # that happened is paid however long the store took to answer
+    if slash_found:
+        logger.info(
+            f"Found DisputeSlash on EventStore for settlement {settlement.id} "
+            f"— recovering from lost callback"
+        )
+        await _compensate_from_slash_evidence(db, settlement, slash_found)
+        return
+    
     age = datetime.now(timezone.utc) - (settlement.requested_at or datetime.now(timezone.utc))
     
-    # Check 1: Expiry
+    # Check 2: Expiry
     if age > timedelta(hours=SETTLEMENT_EXPIRY_HOURS):
         settlement.status = "EXPIRED"
         settlement.error_message = (
@@ -137,15 +148,6 @@ async def _reconcile_single_settlement(db: AsyncSession, settlement: CrossRegist
             f"Settlement {settlement.id} EXPIRED for dispute #{settlement.dispute_id} "
             f"(age: {age})"
         )
-        return
-    
-    # Check 2: the DisputeSlash read above (lost callback recovery)
-    if slash_found:
-        logger.info(
-            f"Found DisputeSlash on EventStore for settlement {settlement.id} "
-            f"— recovering from lost callback"
-        )
-        await _compensate_from_slash_evidence(db, settlement, slash_found)
         return
     
     # V0660 (k) review: where no request can go out now (CROSS_REGISTRY_SETTLEMENT_DELIVERY off, or no address a peer
@@ -278,10 +280,10 @@ async def _compensate_from_slash_evidence(
     alongside the TEG's balance rise. Δ held. What was wrong is that a lost
     callback could create money, repeatedly, with no human and no dedup.
 
-    Now it rides the existing waterfall mover (rule 14) with a DETERMINISTIC key
-    `ddr-comp-{settlement.id}`, so a re-drive is a replay rather than a second
-    payment, and the money comes from fee_collector/treasury instead of from
-    nowhere.
+    Now it rides the existing waterfall mover (rule 14), so the money comes from
+    fee_collector/treasury instead of from nowhere. V0692 92-CN: under the same
+    key and reference as the confirmation's payment, and only where the ledger's
+    rows show none yet (services/reward_funding.pay_complainant).
 
     🔴 The emit had to change with it. A treasury transfer is Δ-NEUTRAL, so
     keeping DisputeCompensationMinted would have raised tokens_issued by the
@@ -289,28 +291,14 @@ async def _compensate_from_slash_evidence(
     Δ breach. The waterfall emits TokensTransferred itself; this function emits
     nothing further.
     """
-    slashed_amount = slash_evidence.get("amount", 0)
+    slashed_amount = ruling_amount.exact(slash_evidence.get("amount", 0))   # a part of a unit is written as text
     if slashed_amount <= 0:
         logger.warning(f"Slash evidence has 0 amount for settlement {settlement.id}")
         return
 
-    idem_key = f"ddr-comp-{settlement.id}"
     try:
-        from agentvault_registry.routers.teg_integration import (
-            TreasuryFundAgentRequest,
-            _fund_agent_from_treasury_internal,
-        )
-        fund_req = TreasuryFundAgentRequest(
-            target_agent_did=settlement.complainant_did,
-            amount=str(slashed_amount),
-            reason="dispute_compensation",
-            reference_id=idem_key,
-        )
-        result = await _fund_agent_from_treasury_internal(
-            db, fund_req,
-            actor_label="settlement_reconciliation",
-            idempotency_key=idem_key,
-        )
+        from agentvault_registry.services.reward_funding import pay_complainant
+        result = await pay_complainant(db, settlement, slashed_amount)
     except Exception as e:
         # No fallback to minting: a treasury that cannot pay is an operator
         # decision, not a reason to create supply (D9). The settlement stays
@@ -321,10 +309,12 @@ async def _compensate_from_slash_evidence(
             settlement.id, e,
         )
         return
+    if result["status"] != "completed":
+        logger.error("[DDR-COMP] settlement %s: paid %s of %s, the rest is not paid; settlement left unsettled",
+                     settlement.id, result["funded_amount"], ruling_amount.words(slashed_amount))
+        return
 
-    comp_tx_id = ""
-    if isinstance(result, dict):
-        comp_tx_id = str(result.get("transaction_id") or "")
+    comp_tx_id = str(result.get("first_transaction_id") or "")
 
     settlement.status = "SETTLED"
     settlement.slashed_amount = slashed_amount
@@ -338,8 +328,8 @@ async def _compensate_from_slash_evidence(
 
     logger.info(
         "[DDR-COMP] settlement %s SETTLED via reconciliation: paid %s from treasury "
-        "to %s (idem %s, tx %s) — no mint",
-        settlement.id, slashed_amount, settlement.complainant_did, idem_key, comp_tx_id,
+        "to %s (tx %s) — no mint",
+        settlement.id, slashed_amount, settlement.complainant_did, comp_tx_id,
     )
 
 
@@ -447,23 +437,24 @@ async def _retry_slash_request(
             "settlement_id": settlement.id,
             "dispute_id": settlement.dispute_id,
             "ruling": settlement.ruling,
-            "amount": int(settlement.requested_amount),
+            "amount": ruling_amount.wire(settlement.requested_amount),
             "complainant_did": settlement.complainant_did,
             "defendant_did": settlement.defendant_did,
             "origin_registry_url": origin_url,
             "callback_url": settlement.callback_url or (
                 f"{origin_url}/api/v1/federation/disputes/slash-confirmation"
-            )
+            ),
+            "takes_parts": True,     # V0692 92-CN, as the first request
         }
         if cited:
             payload["referenced_attestations"] = cited   # V0685 85-SR: as the first request carried them
 
         try:
             async with peer_reader.client("settlement_slash_retry", cls="A1", mode="row", **client_config) as client:
-                resp = await client.post(
-                    slash_endpoint, json=payload,
-                    headers={"Content-Type": "application/json"}
-                )
+                # V0692 92-CN: a part of a unit crosses as such; a home that reads whole units only is asked for them
+                resp, asked = await ruling_amount.post_slash_request(client, slash_endpoint, payload)
+                short = ("" if asked == ruling_amount.exact(settlement.requested_amount)
+                         else ruling_amount.whole_units_note(asked, settlement.requested_amount))
                 if resp.status_code in (200, 201, 202):
                     # V0660 (k) review: a settlement a home already holds keeps that home (the registry a confirmation
                     # is accepted from); another peer's answer never overwrites it
@@ -471,7 +462,7 @@ async def _retry_slash_request(
                     settlement.error_message = (
                         f"retry_count={new_count}, "
                         f"slash_sent={datetime.now(timezone.utc).isoformat()}"
-                    )
+                    ) + (f". {short}" if short else "")
                     await db.commit()
                     logger.info(f"Slash retry #{new_count} succeeded to {peer.name}")
                     return
@@ -491,7 +482,8 @@ async def _retry_slash_request(
                     continue
                 else:
                     logger.warning(f"Slash retry to {peer.name}: {resp.status_code}")
-                    answers.append(settlement_origin.peer_answer(peer.name, resp.status_code, resp.text))
+                    answers.append(f"{peer.name}: {short}" if short and asked <= 0
+                                   else settlement_origin.peer_answer(peer.name, resp.status_code, resp.text))
                     may_pass = may_pass or not settlement_origin.is_definite_refusal(resp.status_code)
         except Exception as e:
             logger.warning(f"Slash retry to {peer.name} failed: {e}")

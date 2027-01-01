@@ -54,8 +54,6 @@ function check(file: string, selector: string, under: RGB) {
 }
 
 describe("the owner's texts read at least 4.5:1", () => {
-  it("the Guild board's owner line", () => check('views/GuildBoard.vue', '.gld-owner', PANEL))
-  it("the Guild board's party chips in My work", () => check('views/GuildBoard.vue', '.gld-mine-chip', PANEL))
   it("Pocket's owner line on the order sheet (#0c0f15)", () =>
     check('components/pocket/guild/sheet.css', '.pe-ord-note.pe-ord-owner', [0x0c, 0x0f, 0x15]))
 })

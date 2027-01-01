@@ -161,6 +161,7 @@ class FiatRoutedReconciler:
                 current.status = FiatPurchaseStatus.COMPLETED.value
                 current.completed_at = datetime.datetime.now(datetime.timezone.utc)
                 current.operator_callback_last_error = None
+                current.failure_reason = None
                 logger.info(
                     "[FiatRoutedReconciler] purchase %s recovered after %d attempts",
                     current.id, current.operator_callback_attempts,

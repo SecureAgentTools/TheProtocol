@@ -115,6 +115,13 @@
   "page": null,
   "reads": "the operator's answer to a routed settlement callback"
  },
+ "a2a_payee_notice": {
+  "file": "services/payee_notice.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "a notice sent to a payee's home registry"
+ },
  "guild_notice": {
   "file": "routers/guild.py",
   "cls": "A1",
@@ -170,6 +177,13 @@
   "mode": "row",
   "page": null,
   "reads": "a question relayed to the host registry, or its taking back"
+ },
+ "guild_words_withdraw": {
+  "file": "routers/guild.py",
+  "cls": "A1",
+  "mode": "row",
+  "page": null,
+  "reads": "the taking back of a deleted account's words, at the registry that hosts the order"
  },
  "guild_cross_registry_action": {
   "file": "routers/guild.py",

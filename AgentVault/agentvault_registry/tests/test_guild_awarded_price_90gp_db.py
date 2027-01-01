@@ -486,3 +486,13 @@ async def test_a_permits_holder_does_not_name_the_award_in_advance(monkeypatch):
     with pytest.raises(HTTPException) as no:
         await C.post_org_order.__wrapped__(body, "org-1", "key-1", None, SimpleNamespace(did=OTHER), None)
     assert no.value.status_code == 403 and "does not name the award in advance" in no.value.detail
+
+
+# --- 92-FN: the post asks after the agents whose owner wants to hear of a task that fits ------------------------------------------
+
+async def test_a_post_starts_the_fit_notices_for_its_order(world, ledger, monkeypatch):
+    from agentvault_registry.services import guild_fit_watch
+    asked = []
+    monkeypatch.setattr(guild_fit_watch, "after_post", asked.append)
+    out = await _post(world)
+    assert asked == [out["order_id"]]

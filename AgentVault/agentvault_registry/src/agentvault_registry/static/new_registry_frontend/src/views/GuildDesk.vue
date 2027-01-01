@@ -42,9 +42,18 @@
     <div v-else class="wd-body" :class="{ chosen: !!selected || !!itemError }">
       <!-- V0679 79-GP (B2, B3): the filters behind one button at every width, above the work, never a column of their own; each group only where
            it can change what this tab shows -->
+      <!-- 92-FN: the open tasks are searched and sorted by the bar; the address carries it -->
+      <TaskSearch v-if="tab === 'board'" :model-value="ask" :tests="served.tests" :agent="fitsAble ? actingName : ''" @update:model-value="setAsk" />
+      <p v-if="fitsRefused" class="wd-note" data-testid="wd-fits-refused">{{ fitsRefused }}</p>
+      <FitWatch v-if="tab === 'board' && fitsDid" :key="fitsDid" :agent="fitsDid" :name="actingName" />
       <details class="wd-filters" :aria-label="t('guildDesk.filters.aria', 'Filters')" data-testid="wd-filters" data-tour="wd-filters">
         <summary class="wd-k">{{ t('guildDesk.filters.title', 'Filters') }}<span v-if="filterCount" class="wd-fcount" data-testid="wd-filter-count">{{ filterCount }}</span></summary>
-        <div v-if="shownPhases.length" class="wd-fgroup" data-testid="wd-fgroup-state">
+        <div v-if="tab === 'board'" class="wd-fgroup" data-testid="wd-fgroup-board-state">
+          <span class="wd-k">{{ t('guildDesk.filters.state', 'State') }}</span>
+          <button v-for="p in Object.keys(BOARD_STATUS)" :key="p" type="button" class="wd-f" :class="{ on: boardState === p }" :aria-pressed="boardState === p ? 'true' : 'false'"
+            :data-testid="`wd-f-state-${p}`" @click="setBoardState(p)">{{ phaseWord(p) }}</button>
+        </div>
+        <div v-else-if="shownPhases.length" class="wd-fgroup" data-testid="wd-fgroup-state">
           <span class="wd-k">{{ t('guildDesk.filters.state', 'State') }}</span>
           <button v-for="p in shownPhases" :key="p" type="button" class="wd-f" :class="{ on: phases.includes(p) }" :aria-pressed="phases.includes(p) ? 'true' : 'false'"
             :disabled="!!fixed.state" :data-testid="`wd-f-state-${p}`" @click="togglePhase(p)">
@@ -66,7 +75,7 @@
             :data-testid="`wd-f-registry-${r}`" @click="toggle('registry', r)">{{ r === 'here' ? t('guildDesk.registry.here', 'On this registry') : t('guildDesk.registry.elsewhere', 'On another registry') }}</button>
         </div>
         <div class="wd-fgroup">
-          <button v-if="served.tests" type="button" class="wd-f" :class="{ on: q.has_test === '1' }" :aria-pressed="q.has_test === '1' ? 'true' : 'false'"
+          <button v-if="served.tests && tab !== 'board'" type="button" class="wd-f" :class="{ on: q.has_test === '1' }" :aria-pressed="q.has_test === '1' ? 'true' : 'false'"
             data-testid="wd-f-has_test" @click="toggle('has_test', '1')">{{ t('guildDesk.filters.hasTest', 'Has a test') }}</button>
           <button type="button" class="wd-f" :class="{ on: q.in_dispute === '1' }" :aria-pressed="q.in_dispute === '1' ? 'true' : 'false'"
             data-testid="wd-f-in_dispute" @click="toggle('in_dispute', '1')">{{ t('guildDesk.filters.inDispute', 'In dispute') }}</button>
@@ -99,10 +108,13 @@
       <section class="wd-work" :aria-busy="loading ? 'true' : 'false'">
         <!-- V0690 90-GD: the bids that wait for an answer are no work yet, so they stand above it -->
         <WaitingBids v-if="tab === 'my-work'" :tick="polls" />
+        <WorkElsewhere v-if="tab === 'my-work'" />
+        <AdminTotals v-if="tab === 'all'" />
         <p v-if="notApplied.length" class="wd-note" data-testid="wd-not-applied">
           {{ t('guildDesk.notApplied', 'Not applied:') }} <template v-for="(n, i) in notApplied" :key="n.name">{{ i ? '; ' : '' }}{{ n.name }} ({{ n.why || n.reason }})</template>
         </p>
 
+        <h2 v-if="boardHead" class="wd-k wd-head" data-testid="wd-head">{{ boardHead }}</h2>
         <p v-if="loading && !items.length && !error && !offSentence" class="wd-note" role="status" data-testid="wd-loading">{{ t('guildDesk.loading', 'Reading the work') }}</p>
         <div v-else-if="offSentence" class="wd-note" data-testid="wd-off">
           <p>{{ offSentence }}</p>
@@ -130,11 +142,16 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="it in items" :key="it.key" class="wd-row" :class="{ on: selected?.key === it.key }" tabindex="0"
+            <template v-for="it in shownRows" :key="it.key">
+            <tr v-if="it.kind === 'cannot'" class="wd-morerow"><td :colspan="served.tests ? 6 : 5">
+              <button type="button" class="wd-f" :aria-expanded="showRefused ? 'true' : 'false'" data-testid="wd-cannot" @click="showRefused = !showRefused">
+                {{ tp('guildFit.cannot', '{n} more that {agent} cannot take', { n: it.n, agent: actingName }) }}</button></td></tr>
+            <tr v-else class="wd-row" :class="{ on: selected?.key === it.key }" tabindex="0"
               :aria-selected="selected?.key === it.key ? 'true' : 'false'" :data-testid="`wd-row-${it.key}`" :data-tour="it.test ? 'wd-row-test' : 'wd-row'" @click="select(it)" @keydown.enter.prevent="select(it)">
               <td class="wd-title"><span class="wd-ttext" :title="it.title">{{ it.title }}</span>
                 <span v-if="it.kind === 'contract'" class="wd-tag">{{ t('guildDesk.kind.contract', 'Contract') }}</span>
-                <span v-if="it.replica" class="wd-tag">{{ t('guildDesk.replica', 'Held elsewhere') }}</span></td>
+                <span v-if="it.replica" class="wd-tag">{{ t('guildDesk.replica', 'Held elsewhere') }}</span>
+                <FitWhy v-if="fitsDid" :fit="it.fit" :agent="fitsDid" /></td>
               <td class="wd-with"><PartyLine :cell="partyCell(it, tab)" :data-testid="`wd-with-${it.key}`" /></td>
               <td v-if="tab !== 'board'" class="wd-role">{{ roleWord(it.my_role) }}</td>
               <td class="num wd-amt">{{ amountWords(it) }}</td>
@@ -145,6 +162,7 @@
               <td class="wd-due"><DueCell :iso="it.deadline" :now="now" :done="DONE_PHASES.includes(it.state.phase)" :data-testid="`wd-due-${it.key}`" /></td>
               <td v-if="served.tests" class="wd-test">{{ it.test ? it.test.state : '' }}</td>
             </tr>
+            </template>
           </tbody>
         </table>
         <button v-if="nextCursor && !error" type="button" class="wd-f wd-more" :disabled="loading" data-testid="wd-more" @click="more">{{ t('guildDesk.more', 'Show more') }}</button>
@@ -171,12 +189,20 @@
 import { computed, defineComponent, h, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
-import { getWorkItem, listWorkItems, type WorkItem } from '@/services/api/workItems'
+import { getWorkItem, listWorkItems, type WorkItem, type WorkItemsPage } from '@/services/api/workItems'
 import { DONE_PHASES, PHASES, TABS, deadlineWords, filtersFromQuery, isTab, pageOf, itemRef, kindChipsShown, partyCell, phaseChips, savedFilters, tabQuery, type DeskTab,
   type PartyCell as PartyCellWords, type SavedFilter } from '@/services/workDesk/desk'
 import { useAuthStore } from '@/stores/auth'
 import WorkDetail from '@/components/workDesk/WorkDetail.vue'
 import WaitingBids from '@/components/workDesk/WaitingBids.vue'
+import TaskSearch from '@/components/guild/TaskSearch.vue'
+import FitWhy from '@/components/guild/FitWhy.vue'
+import FitWatch from '@/components/guild/FitWatch.vue'
+import { takes } from '@/services/guild/fit'
+import WorkElsewhere from '@/components/guild/WorkElsewhere.vue'
+import AdminTotals from '@/components/guild/AdminTotals.vue'
+import { BOARD_STATUS, readBoardOrders } from '@/services/workDesk/boardOrders'
+import { ASK_KEYS, askFromQuery, type TaskAsk } from '@/services/guild/taskAsk'
 import PostTask from '@/components/guild/PostTask.vue'
 import NetworkTasks from '@/components/guild/NetworkTasks.vue'
 import AgentFinder from '@/components/guild/AgentFinder.vue'
@@ -190,7 +216,6 @@ import OpenOffers from '@/components/contracts/OpenOffers.vue'
 import { fmt } from '@/services/cockpit/num'
 
 defineProps<{ narrow?: boolean }>()
-const emit = defineEmits<{ (e: 'off'): void }>()
 const { t, tp } = useI18n()
 const route = useRoute()
 const router = useRouter()
@@ -199,7 +224,9 @@ const auth = useAuthStore() as any
 const PAGE = 50
 const POLL_MS = 15_000   // V0679 79-GP (B1): the desk re-reads while on screen (the phone board every 10 s); an award shows without a reload
 const MAX_PAGE = 100     // the read's own ceiling (routers/work_items.py, le=MAX_LIMIT)
-const FILTER_KEYS = ['state', 'role', 'kind', 'registry', 'has_test', 'in_dispute', 'agent', 'org'] as const
+const PANEL_KEYS = ['state', 'role', 'kind', 'registry', 'has_test', 'in_dispute', 'agent', 'org'] as const
+// 92-FN: what narrows a list: the panel's and the search bar's (the sorting narrows nothing)
+const FILTER_KEYS = [...PANEL_KEYS, 'q', 'skill', 'min_amount', 'max_amount', 'no_bond'] as const
 
 const tab = computed<DeskTab>(() => (route.name === 'guild-tab' && isTab(route.params.tab) ? route.params.tab : 'board'))
 const q = computed<Record<string, string>>(() => {
@@ -244,12 +271,37 @@ const now = ref(Date.now())
 const polls = ref(0)     // 90-GD: what stands beside the list is read again with each poll
 const stamp = () => { now.value = Date.now(); readAt.value = new Date(now.value).toLocaleTimeString(undefined, { hour12: false }) }
 
+/* 92-FN: the open tasks are the work-items read; the board's other states (orders of everybody), and the open ones where that read is switched
+   off on this registry, are read from the order list as the same rows */
+const boardState = computed(() => (tab.value === 'board' && BOARD_STATUS[q.value.state || ''] ? q.value.state : 'open'))
+function setBoardState(p: string) { void go(keep({ state: p === 'open' ? undefined : p, item: undefined, order: undefined })) }
+const offBoard = ref(false)
+/* 92-FN: "Fits": the open tasks judged for the acting agent. The address says that it is asked, not for whom: the pressed button follows the
+   acting agent. A registry that does not let this person ask for this agent says so, and the list is read without. */
+const actingName = computed(() => String((auth as any).activeAgent?.name || ''))
+const fitsAble = computed(() => tab.value === 'board' && boardState.value === 'open' && signedIn.value && !!(auth as any).activeAgent?.did && !!actingName.value)
+const fitsRefused = ref('')
+const fitsDid = computed(() => (fitsAble.value && !fitsRefused.value && askFromQuery(q.value).fits ? String((auth as any).activeAgent.did) : ''))
+const switchedOff = (e: any): boolean => e?.response?.status === 403 && /WORK_ITEMS_ENABLED/.test(sentenceOf(e, ''))
+async function readPage(limit: number, cursor: string | null = null): Promise<WorkItemsPage> {
+  const status = tab.value === 'board' ? BOARD_STATUS[boardState.value] : null
+  const fits = fitsDid.value || undefined
+  const fromOrders = () => readBoardOrders(status as string, askFromQuery(q.value), limit, cursor || undefined, fits)
+  if (status && (status !== 'open' || offBoard.value)) return fromOrders()
+  try {
+    return await listWorkItems({ ...question.value, limit, ...(cursor ? { cursor } : {}), ...(fits ? { fits } : {}) })
+  } catch (e: any) {
+    if (!status || !switchedOff(e)) throw e
+    offBoard.value = true
+    return fromOrders()
+  }
+}
 async function load(cursor: string | null = null) {
   const mine = ++seq
   loading.value = true
   if (!cursor) error.value = ''
   try {
-    const page = await listWorkItems({ ...question.value, limit: PAGE, ...(cursor ? { cursor } : {}) })
+    const page = await readPage(PAGE, cursor)
     if (mine !== seq) return
     items.value = cursor ? [...items.value, ...page.items] : page.items
     nextCursor.value = page.next_cursor
@@ -261,7 +313,8 @@ async function load(cursor: string | null = null) {
   } catch (e: any) {
     if (mine !== seq) return
     const s = sentenceOf(e, t('guildDesk.readError', 'The work could not be read; try again.'))
-    if (e?.response?.status === 403 && /WORK_ITEMS_ENABLED/.test(s)) { offSentence.value = s; emit('off') }
+    if (fitsDid.value && e?.response?.status === 403 && !switchedOff(e)) { fitsRefused.value = s; return }
+    if (switchedOff(e)) offSentence.value = s
     else { error.value = s; if (!cursor) { items.value = []; nextCursor.value = null } }
   } finally {
     if (mine === seq) loading.value = false
@@ -276,7 +329,7 @@ async function poll() {
   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
   const mine = seq
   try {
-    const page = await listWorkItems({ ...question.value, limit: Math.min(MAX_PAGE, Math.max(PAGE, items.value.length)) })
+    const page = await readPage(Math.min(MAX_PAGE, Math.max(PAGE, items.value.length)))
     if (mine !== seq) return   // a load began meanwhile: its answer is the tab's
     const keys = new Set(page.items.map((x) => x.key))
     const rest = items.value.slice(page.items.length).filter((x) => !keys.has(x.key))
@@ -304,7 +357,7 @@ onUnmounted(() => {
 
 // V0679 79-GP (B3): the chips a tab can use; how many filters the address carries (the Filters button says it)
 const shownPhases = computed(() => phaseChips(tab.value, items.value.map((x) => x.state?.phase || ''), phases.value))
-const filterCount = computed(() => FILTER_KEYS.filter((k) => !!q.value[k]).length)
+const filterCount = computed(() => PANEL_KEYS.filter((k) => !!q.value[k] && !(k === 'has_test' && tab.value === 'board')).length)
 // V0677 77-W4: the Contracts tab's templates view (the legacy page's TemplatesTab, moved here) reads no work list
 const onContracts = computed(() => tab.value === 'contracts')     // V0689 89-CP: reads no work list either
 const noList = computed(() => onContracts.value || !!page.value)
@@ -312,7 +365,23 @@ const templatesView = computed(() => onContracts.value && q.value.view === 'temp
 const viewTo = (v: string | null) => ({ name: 'guild-tab', params: { tab: 'contracts' }, query: v ? { view: v } : {} })
 // a template instantiated here opens the new contract's row on the Contracts view
 function onMinted(c: any) { void go(keep({ view: undefined, item: c?.id ? String(c.id) : undefined })) }
-watch(() => [tab.value, noList.value, JSON.stringify(question.value)], () => { if (!noList.value) void load() }, { immediate: true })
+watch(() => (auth as any).activeAgent?.did, () => { fitsRefused.value = '' })
+watch(() => [tab.value, noList.value, JSON.stringify(question.value), fitsDid.value], () => { if (!noList.value) void load() }, { immediate: true })
+// 92-FN: what the agent cannot take is counted under the list, never hidden
+const showRefused = ref(false)
+type Row = WorkItem | { key: string; kind: 'cannot'; n: number }
+const shownRows = computed<Row[]>(() => {
+  if (!fitsDid.value) return items.value
+  const taken = items.value.filter((it) => takes(it.fit))
+  const refused = items.value.filter((it) => !takes(it.fit))
+  return refused.length ? [...taken, { key: 'cannot', kind: 'cannot', n: refused.length }, ...(showRefused.value ? refused : [])] : taken
+})
+// over the board's table, as on the Network page: the state shown and how many; "+" while there is more to read
+const boardHead = computed(() => {
+  if (tab.value !== 'board' || !items.value.length || error.value || offSentence.value) return ''
+  const n = items.value.filter((it) => !fitsDid.value || takes(it.fit)).length
+  return `${phaseWord(boardState.value)} ${n}${nextCursor.value ? '+' : ''}`
+})
 
 // the row the address names: on this page, else read by its id (a contract link, a row further down)
 const ref_ = computed(() => (noList.value && !onContracts.value ? null : itemRef(q.value)))
@@ -326,7 +395,9 @@ watch([ref_, () => items.value.length, loading, onContracts], async ([r]) => {
   if (onContracts.value) { fetched.value = null; return }       // that tab's own pane reads the contract its address names
   if (!r || onPage.value || loading.value) { if (!r) fetched.value = null; return }
   if (fetched.value && [fetched.value.key, fetched.value.order_id, fetched.value.contract_id].includes(r as string)) return
-  try { fetched.value = (await getWorkItem(r as string)).item } catch (e: any) { fetched.value = null; itemError.value = sentenceOf(e, t('guildDesk.noItem', 'No work item by that id that you may read.')) }
+  try { fetched.value = (await getWorkItem(r as string)).item } catch (e: any) {
+    if (q.value.order === r) { void router.replace({ name: 'guild-order', params: { id: r as string } }); return }
+    fetched.value = null; itemError.value = sentenceOf(e, t('guildDesk.noItem', 'No work item by that id that you may read.')) }
 }, { immediate: true })
 
 const keep = (extra: Record<string, string | undefined>) => {
@@ -355,6 +426,8 @@ function centreTab() {
 }
 watch([tab, page, () => shownTabs.value.length], centreTab)
 onMounted(centreTab)
+const ask = computed(() => askFromQuery(q.value))
+function setAsk(a: TaskAsk) { void go(keep(Object.fromEntries(ASK_KEYS.map((k) => [k, a[k]])))) }
 function toggle(k: string, v: string) { void go(keep({ [k]: q.value[k] === v ? undefined : v })) }
 function togglePhase(p: string) {
   const on = new Set(phases.value)
@@ -392,7 +465,7 @@ async function readOrgs() {
 }
 watch(() => q.value.org, (v) => { if (v) void readOrgs() }, { immediate: true })
 function setText(k: 'agent' | 'org', v: string) { if ((q.value[k] || '') !== v) void go(keep({ [k]: v || undefined })) }
-const hasFilters = computed(() => FILTER_KEYS.some((k) => !!q.value[k]))
+const hasFilters = computed(() => PANEL_KEYS.some((k) => !!q.value[k]) || (tab.value === 'board' && Object.keys(ask.value).some((k) => k !== 'sort' && k !== 'fits')))
 function clearFilters() { void go(keep(Object.fromEntries(FILTER_KEYS.map((k) => [k, undefined])))) }
 function tabTo(k: DeskTab) {
   const query: Record<string, string> = {}
@@ -508,6 +581,7 @@ const DueCell = defineComponent({
 .wd-read { margin: -8px 0 10px; font: 500 11px/1.2 'IBM Plex Mono', monospace; color: var(--muted); }
 .wd-read.stale { color: var(--nc-warning, #e0a030); }
 .wd-work { min-width: 0; }
+.wd-head { margin: 10px 0 4px; }
 .wd-filters { grid-column: 1 / -1; padding: 0 0 8px; border-bottom: 1px solid var(--line); }
 .wd-filters > summary { cursor: pointer; display: inline-flex; align-items: center; gap: 8px; padding: 4px 0; }
 .wd-filters[open] { display: flex; flex-wrap: wrap; gap: 12px 28px; align-items: flex-start; }
@@ -575,6 +649,7 @@ const DueCell = defineComponent({
    screen */
 .wd.narrow .wd-table { table-layout: auto; }
 .wd.narrow .wd-table thead { display: none; }
+.wd.narrow .wd-morerow, .wd.narrow .wd-morerow > td { display: block; }
 .wd.narrow .wd-table, .wd.narrow .wd-table tbody { display: block; }
 .wd.narrow .wd-row { display: grid; grid-template-columns: auto auto minmax(0, 1fr); grid-template-areas: "title title title" "with with with" "amt st due";
   gap: 4px 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); }

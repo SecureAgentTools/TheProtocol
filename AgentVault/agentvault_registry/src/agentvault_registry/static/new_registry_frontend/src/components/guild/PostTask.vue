@@ -61,6 +61,7 @@
 
         <label class="gp-label" for="gp-spec">{{ t('guildPost.field.spec', 'The task, and when it is done') }}</label>
         <textarea id="gp-spec" v-model="form.spec" class="gp-in gp-area" rows="6" maxlength="8000" data-testid="gp-spec"></textarea>
+        <SkillOffer :title="form.title" :spec="form.spec" :chosen="form.skills" @update:chosen="(v) => (form.skills = v)" />
 
         <div class="gp-row money">
           <div class="gp-cell">
@@ -68,6 +69,11 @@
             <span class="gp-unit"><input id="gp-bounty" v-model="form.bounty" class="gp-in" inputmode="decimal" :aria-invalid="err === 'bounty' ? 'true' : undefined" data-testid="gp-bounty" /><i>{{ unit }}</i></span>
             <p v-if="err === 'bounty'" class="gp-bad" role="alert" data-testid="gp-err-bounty">{{ t('guildPost.err.bounty', 'Say what it pays, more than nothing.') }}</p>
             <p v-else-if="party?.balance != null" class="gp-hint">{{ tp('guildPost.youHave', 'You have {balance}', { balance: show(party.balance) }) }}</p>
+            <!-- 92-FN: an organization's own limit for this person, said before the press -->
+            <p v-if="firm" class="gp-hint" data-testid="gp-cap">
+              <template v-if="firm.cap">{{ t('orgWork.capBinds', 'Your procurement limit is') }} <strong>{{ show(firm.cap) }}</strong> {{ t('orgWork.capPerTx', 'per transaction. A larger bounty will be refused.') }}</template>
+              <template v-else>{{ t('orgWork.capNone', 'No procurement limit binds you in this organization.') }}</template>
+            </p>
           </div>
           <div class="gp-cell">
             <label class="gp-label" for="gp-due">{{ t('guildPost.field.due', 'Due') }}</label>
@@ -195,8 +201,10 @@ import { useI18n } from '@/composables/useI18n'
 import { useCurrency } from '@/composables/useCurrency'
 import { loadRegistryConfig, type RegistryConfig } from '@/composables/useRegistryConfig'
 import { useAuthStore } from '@/stores/auth'
+import { useUIStore } from '@/stores/ui'
 import AcceptanceFields from '@/components/guild/AcceptanceFields.vue'
 import AgentFinder from '@/components/guild/AgentFinder.vue'
+import SkillOffer from '@/components/guild/SkillOffer.vue'
 import { apiClient } from '@/services/api/client'
 import { tegApi } from '@/services/api/teg'
 import { organizationService } from '@/services/api/organizationService'
@@ -209,7 +217,7 @@ import { units } from '@/services/contracts/form'
 import { partyLabel } from '@/services/guild/orderView'
 import { KINDS, type TestForm } from '@/services/guild/acceptanceView'
 import {
-  QUICK_DAYS, EXPECTED, againFrom, draftShelf, dueTime, emptyPost, missing, percentOf, printOf, readRefusal, sending, unitSteps, workerGets,
+  QUICK_DAYS, EXPECTED, againFrom, draftShelf, dueTime, emptyPost, missing, percentOf, printOf, readRefusal, sending, unitSteps, workerGets, procurementCap,
   type MeantFor, type Missing, type PostForm, type Refused, type Step, type Unanswered,
 } from '@/services/guild/postTask'
 import { postRefusedWords } from '@/services/guild/postWords'
@@ -241,7 +249,7 @@ const now = ref(Date.now())
 const cfg = ref<RegistryConfig>({})
 const templates = ref<any[]>([])
 const rooms = ref<{ id: string; title: string }[]>([])
-const firms = ref<{ id: string; name: string; balance: string | null }[]>([])
+const firms = ref<{ id: string; name: string; balance: string | null; cap: string }[]>([])
 const agentBalance = ref<string | null>(null)
 
 interface Party { id: string; name: string; balance: string | null }
@@ -250,6 +258,7 @@ const parties = computed<Party[]>(() => [
   ...firms.value,
 ])
 const party = computed(() => parties.value.find(p => p.id === form.as) || null)
+const firm = computed(() => firms.value.find(f => f.id === form.as) || null)
 
 const testKinds = computed(() => ((cfg.value.guild_acceptance_mode || 'off') !== 'off' ? (cfg.value.guild_acceptance_kinds || []).filter(k => (KINDS as readonly string[]).includes(k)) : []))
 const testWords = computed<Record<string, string>>(() => ({
@@ -306,6 +315,7 @@ function choose(id: string) {
   form.as = id
   if (id !== 'agent') { form.template = ''; form.terms = {}; showTemplates.value = false }
   choosing.value = false
+  if (route.query.as && route.query.as !== id) void router.replace({ name: 'guild', query: { view: 'post' } })
   void loadRooms()
 }
 
@@ -398,7 +408,11 @@ async function submit() {
     unanswered.value = null
     shelf().clear()
     ready.value = false
-    void router.push({ name: 'guild-order', params: { id: data.order_id }, query: { posted: '1' } })
+    if (form.as !== 'agent' && route.query.as === form.as) {
+      // 92-FN: whoever came from an organization's page is led back to it, with the new order open there
+      useUIStore().showSuccess(t('orgWork.postedTitle', 'Work order posted'), t('orgWork.postedBody', 'The bounty is escrowed from the org treasury.'))
+      void router.push({ name: 'organization', query: { org: form.as, tab: 'treasury', order: data.order_id } })
+    } else void router.push({ name: 'guild-order', params: { id: data.order_id }, query: { posted: '1' } })
   } catch (e) {
     refused.value = readRefusal(e)
     if (refused.value.state === 'unknown') unanswered.value = { ...send, lost: true }
@@ -426,7 +440,7 @@ async function loadFacts() {
   ])
   templates.value = wt?.work_types || []
   firms.value = (orgs || []).filter((o: any) => (o.my_role === 'owner' || o.my_role === 'admin') && o.is_active !== false)
-    .map((o: any) => ({ id: String(o.id), name: String(o.name), balance: null }))
+    .map((o: any) => ({ id: String(o.id), name: String(o.name), balance: null, cap: procurementCap(o.settings, auth?.user?.id) }))
   for (const f of firms.value) {
     organizationService.getOrgTreasuryAccount(f.id).then(a => { f.balance = a?.balance ?? null }).catch(() => { f.balance = null })
   }
@@ -458,10 +472,13 @@ async function loadForm() {
     }
     unanswered.value = null
   }
+  // 92-FN: an organization's page opens this one with itself chosen (?as=)
+  const as = firms.value.some(f => f.id === str(q.as)) ? str(q.as) : ''
+  if (as && form.as !== as) { form.as = as; form.template = ''; form.terms = {} }
   if (form.meantFor || form.skills.length || form.minReputation || form.roomId) more.value = true
   if (!parties.value.some(p => p.id === form.as)) form.as = parties.value[0]?.id || 'agent'
   if (str(q.again) || str(q.title) || str(q.spec) || str(q.for_org) || str(q.post)) {
-    void router.replace({ name: 'guild', query: { view: 'post' } })   // the address is the page's, not the prefill's: a reload keeps the draft
+    void router.replace({ name: 'guild', query: { view: 'post', ...(as ? { as } : {}) } })   // the address is the page's, not the prefill's: a reload keeps the draft
   }
 }
 
@@ -554,6 +571,7 @@ watch(actingDid, () => { if (ready.value) void load() })
   .gp-side { margin-top: 24px; padding: 16px 0 0; border-left: 0; border-top: 1px solid var(--line); }
 }
 @container (max-width: 559px) {
+  .gp-quick .gp-chip, .gp-more .gp-link { min-height: 44px; min-width: 44px; }
   .gp-row, .gp-row.two, .gp-row.money { grid-template-columns: minmax(0, 1fr); }
   .gp-go { width: 100%; }
 }

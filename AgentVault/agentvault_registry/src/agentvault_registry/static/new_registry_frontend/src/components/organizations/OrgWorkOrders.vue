@@ -6,29 +6,22 @@ import { appLocale } from '@/services/appLocale'
 // The org commissions guild work as the CLIENT: the bounty leaves the ORG
 // TREASURY, so posting/awarding/verifying here are dev-driven org-admin doors
 // (the poster identity is the keyless treasury — no agent can drive them).
-// The §ORGSPEND procurement cap that binds YOU is shown on the form, because a
-// refusal you can predict is better than one that surprises.
+// 92-FN: the door posts on the desk's one page, which says the cap that binds you.
 // 90-GD: a row opens the order's task, delivery, bids and acts (OrgWorkOrderDetail).
 // ─────────────────────────────────────────────────────────────────────────────
-import { ref, computed, nextTick, onMounted, watch } from 'vue'
+import { ref, nextTick, onMounted, watch } from 'vue'
 import Icon from '@/components/Icon.vue'
 import OrgWorkOrderDetail from '@/components/organizations/OrgWorkOrderDetail.vue'
 import { useI18n } from '@/composables/useI18n'
-import { useUIStore } from '@/stores/ui'
 import { organizationService } from '@/services/api/organizationService'
 import { commissionerOf, heldPayout, type RemoteBids } from '@/services/organizations/agentDoor'
 import { refusalMessage } from '@/services/api/refusal'
-import { newIdempotencyKey } from '@/services/api/idempotencyKey'
-import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
 
 const { t, tp } = useI18n()
-const uiStore = useUIStore()
 
 const props = defineProps<{
   orgId: string
   canManage: boolean
-  /** The viewer's own procurement cap ('' = unlimited) — shown on the form. */
-  myCap?: string
   /** the organization's agents by DID: the commissioner and the agent a payout is held with are shown by name where the page knows it */
   agentNames?: Record<string, string>
   /** 91-IN: an order a link named (?order=): opened and scrolled to once the list is read; `order-opened` says it was taken */
@@ -40,14 +33,6 @@ const agentLabel = (did: string): string => (props.agentNames && props.agentName
 const loading = ref(true)
 const orders = ref<any[]>([])
 const listErr = ref('')
-
-// Post form
-const showForm = ref(false)
-const fTitle = ref(''); const fSpec = ref(''); const fDeadline = ref('')
-// a number field hands its model a number once digits are typed, a string while it is empty: read it as text
-const fBounty = ref<string | number>('')
-const bountyText = computed(() => String(fBounty.value).trim())
-const posting = ref(false); const postErr = ref('')
 
 // the row that is open, and the agents an administrator's read names for a worker of another registry
 const openOid = ref('')
@@ -90,35 +75,6 @@ async function openAsked() {
 }
 watch([() => props.openOrder, loading], () => { void openAsked() }, { immediate: true })
 
-// V0689 89-NT: one key per filled form (the bounty is escrowed from the organization's treasury): a second press of the same form is the
-// same order until the server has answered it with a success or a refusal; a changed form is a new one
-const postKey = new SendKey(newIdempotencyKey, 'org-order')
-async function post() {
-  if (posting.value || !fTitle.value.trim() || !bountyText.value) return
-  posting.value = true; postErr.value = ''
-  try {
-    const body: any = { title: fTitle.value.trim(), bounty: bountyText.value }
-    if (fSpec.value.trim()) body.spec = fSpec.value.trim()
-    const dl = parseInt(fDeadline.value, 10)
-    if (!Number.isNaN(dl) && dl > 0) body.deadline_seconds = dl * 3600
-    await organizationService.postOrgWorkOrder(props.orgId, body, postKey.for(`${props.orgId}|${JSON.stringify(body)}`))
-    postKey.answered()
-    emit('units-moved')
-    uiStore.showSuccess(t('orgWork.postedTitle', 'Work order posted'),
-      t('orgWork.postedBody', 'The bounty is escrowed from the org treasury.'))
-    showForm.value = false; fTitle.value = ''; fSpec.value = ''; fBounty.value = ''; fDeadline.value = ''
-    await load()
-  } catch (e: any) {
-    if (postKey.failed(failedSendOutcome(e)) === 'unknown') {
-      emit('units-moved')
-      // the order may have been posted and its bounty escrowed: the key stays, so pressing again cannot post it twice
-      postErr.value = unknownOutcomeText(t('orgWork.unknownOutcome', 'Not known yet. Do not post it again another way. Pressing the button again asks once more with the same request, which never posts or pays twice.'), e)
-    } else {
-      postErr.value = refusalMessage(e, 'Failed to post work order')
-    }
-  } finally { posting.value = false }
-}
-
 function fmt(n: any): string { const v = Number(n); return Number.isNaN(v) ? String(n ?? '') : v.toLocaleString(appLocale(), { maximumFractionDigits: 6 }) }
 watch(() => props.orgId, () => { openOid.value = ''; notListed.value = ''; load() })
 onMounted(load)
@@ -131,38 +87,13 @@ onMounted(load)
         <Icon name="mdi:briefcase" class="owo-title-ic" />
         <span>{{ t('orgWork.title', 'Commissioned Work') }}</span>
       </h3>
-      <button v-if="canManage" class="owo-btn owo-btn--primary" data-testid="owo-post-door" @click="showForm = !showForm">
-        {{ showForm ? t('common.cancel', 'Cancel') : t('orgWork.postBtn', 'Post work as the firm') }}
-      </button>
+      <!-- 92-FN: one form to post a task: the desk's page, with this organization chosen -->
+      <router-link v-if="canManage" class="owo-btn owo-btn--primary" data-testid="owo-post-door"
+                   :to="{ name: 'guild', query: { view: 'post', as: orgId } }">{{ t('orgWork.postBtn', 'Post work as the firm') }}</router-link>
     </div>
     <p class="owo-lede">
       {{ t('orgWork.lede', 'Guild orders this organization commissions as the client — the bounty escrows from the org treasury and the settled receipt lands in the org room.') }}
     </p>
-
-    <!-- Post form -->
-    <div v-if="showForm && canManage" class="owo-form" data-testid="owo-form">
-      <input v-model="fTitle" type="text" class="owo-input" maxlength="200"
-             :placeholder="t('orgWork.fTitle', 'Title — what the firm needs done')" />
-      <textarea v-model="fSpec" class="owo-input owo-textarea" rows="3" maxlength="8000"
-                :placeholder="t('orgWork.fSpec', 'Spec (optional)')"></textarea>
-      <div class="owo-form-row">
-        <input v-model="fBounty" type="number" min="0" step="any" class="owo-input owo-input--num"
-               :placeholder="t('orgWork.fBounty', 'Bounty')" data-testid="owo-bounty" />
-        <input v-model="fDeadline" type="number" min="1" class="owo-input owo-input--num"
-               :placeholder="t('orgWork.fDeadline', 'Deadline (hours, optional)')" />
-        <button class="owo-btn owo-btn--primary" :disabled="posting || !fTitle.trim() || !bountyText"
-                data-testid="owo-submit" @click="post">
-          {{ posting ? t('orgWork.posting', 'Posting…') : t('orgWork.submit', 'Escrow & post') }}
-        </button>
-      </div>
-      <p class="owo-hint">
-        <template v-if="myCap">
-          {{ t('orgWork.capBinds', 'Your procurement limit is') }} <strong>{{ myCap }}</strong> {{ t('orgWork.capPerTx', 'per transaction — a larger bounty will be refused.') }}
-        </template>
-        <template v-else>{{ t('orgWork.capNone', 'No procurement limit binds you in this organization.') }}</template>
-      </p>
-      <p v-if="postErr" class="owo-err" role="alert" data-testid="owo-post-err">{{ postErr }}</p>
-    </div>
 
     <p v-if="notListed" class="owo-err" role="status" data-testid="owo-not-listed">
       {{ t('orgWork.notListed', 'The order the link named is not in this list.') }}
@@ -221,6 +152,8 @@ onMounted(load)
   padding: 7px 13px; border-radius: 6px; cursor: pointer; transition: all 0.15s;
   background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.1);
   color: rgba(226, 232, 240, 0.8);
+  text-decoration: none;
+  display: inline-block;
 }
 .owo-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.08); }
 .owo-btn:disabled { opacity: 0.4; cursor: not-allowed; }
@@ -230,17 +163,6 @@ onMounted(load)
 }
 .owo-btn--primary:hover:not(:disabled) { background: rgba(var(--nc-primary-rgb), 0.2); }
 
-.owo-form { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; max-width: 640px; }
-.owo-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
-.owo-input {
-  background: rgba(6, 11, 20, 0.7); border: 1px solid rgba(var(--nc-primary-rgb), 0.15);
-  border-radius: 6px; padding: 9px 12px; color: rgba(226, 232, 240, 0.85); font-size: 0.85rem; outline: none;
-}
-.owo-input:focus { border-color: rgba(var(--nc-primary-rgb), 0.38); }
-.owo-textarea { resize: vertical; }
-.owo-input--num { width: 180px; }
-.owo-hint { font-size: 0.74rem; color: rgba(148, 163, 184, 0.5); margin: 2px 0 0; }
-.owo-hint strong { color: rgba(var(--nc-primary-rgb), 0.8); font-family: 'IBM Plex Mono', monospace; }
 .owo-err { font-size: 0.76rem; color: rgba(239, 68, 68, 0.85); margin: 4px 0 0; }
 .owo-empty { font-size: 0.8rem; color: rgba(148, 163, 184, 0.4); margin: 8px 0; }
 .owo-state { font-size: 0.78rem; color: rgba(148, 163, 184, 0.5); padding: 8px 0; }

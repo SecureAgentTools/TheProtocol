@@ -372,3 +372,107 @@ async def test_at_its_start_it_names_whom_it_passes_over_and_since_when(w, caplo
         await keeper.tell(w.sessions, everyone=True)
     assert re.search(r"passed over until an act here adds them: teg-asia \(taken off \d{4}-\d\d-\d\dT\d\d:\d\dZ\)", caplog.text)
 
+
+# ── V0692 92-CN point 4: the ledger's list of blocked agents ─────────────────
+class Blocked:
+    """The blocked list of the ledger: what is on it, and the block and unblock calls that reach it."""
+
+    def __init__(self, *held):
+        self.held, self.calls, self.away = set(held), [], False
+
+    async def post(self, path, body, *, source_label, op_name):
+        did, action = path.rsplit("/", 2)[-2:]
+        self.calls.append((action, did))
+        (self.held.add if action == "block" else self.held.discard)(did)
+        return {"status": action}
+
+    async def listed(self):
+        return None if self.away else set(self.held)
+
+
+def blocked_list(monkeypatch, *held):
+    fake = Blocked(*held)
+    monkeypatch.setattr(reactor_helpers, "_post_teg_admin", fake.post)
+    monkeypatch.setattr(keeper, "ledger_blocked", fake.listed)
+    monkeypatch.setattr(keeper, "_listed_while_active", set())
+    return fake
+
+
+async def agent(w, name, *, status="active", enforced="active"):
+    did = f"did:theprotocol:home.example:{name}"
+    await w.add(models.Agent(did=did, client_id=f"c-{name}", hashed_client_secret="x", creator_developer_id=w.owner.id,
+                             status=status, enforcement_status=enforced))
+    return did
+
+
+ABROAD = "did:theprotocol:abroad.example:someone"
+
+
+async def test_an_emptied_blocked_list_gets_this_registrys_suspended_agents_back(w, monkeypatch):
+    out = await agent(w, "suspended", status="suspended", enforced="suspended")
+    enforced = await agent(w, "enforced", enforced="suspended")
+    await agent(w, "fine")
+    await agent(w, "revoked", status="revoked")
+    fake = blocked_list(monkeypatch, ABROAD)
+    assert await keeper.keep_blocked(w.sessions) == (2, 0)
+    assert fake.held == {out, enforced, ABROAD}
+    assert await keeper.keep_blocked(w.sessions) == (0, 0)
+
+
+async def test_one_of_its_own_that_is_active_on_two_looks_is_taken_off(w, monkeypatch):
+    back = await agent(w, "back")
+    gone = await agent(w, "gone", status="revoked")
+    fake = blocked_list(monkeypatch, back, gone, ABROAD)
+    assert await keeper.keep_blocked(w.sessions) == (0, 0)           # the first look only notes it
+    assert fake.held == {back, gone, ABROAD}
+    assert await keeper.keep_blocked(w.sessions) == (0, 1)
+    assert fake.held == {gone, ABROAD}                                # a revoked one stays, and nobody else's
+
+
+async def test_a_block_that_stood_for_one_look_only_is_left_alone(w, monkeypatch):
+    one = await agent(w, "tried")
+    fake = blocked_list(monkeypatch)
+    fake.held.add(one)
+    await keeper.keep_blocked(w.sessions)
+    fake.held.discard(one)
+    await keeper.keep_blocked(w.sessions)
+    fake.held.add(one)
+    assert await keeper.keep_blocked(w.sessions) == (0, 0) and one in fake.held
+
+
+async def test_a_blocked_list_that_cannot_be_read_changes_nothing(w, monkeypatch):
+    await agent(w, "suspended", status="suspended")
+    fake = blocked_list(monkeypatch)
+    fake.away = True
+    assert await keeper.keep_blocked(w.sessions) is None and fake.calls == []
+
+
+# ── V0692 92-CN point 6: the administrators read the ledger's partners ─────────
+async def test_the_administrators_read_what_the_ledger_holds_lacks_and_lost(w, monkeypatch):
+    from agentvault_registry.routers.admin_federation import ledger_partner_list
+    await a_federation(w)
+    w.ledger.held.update({"teg-op-one": {}, "teg-the-parent": {}})
+    await reactor_helpers.remove_partner_on_teg("teg-a-neighbour", source_label="RegistryQuarantined")
+    async with w.sessions() as db:
+        out = await ledger_partner_list(db=db, current_admin=w.owner)
+    assert out["ledger"] == OWN and out["holds"] == ["teg-op-one", "teg-the-parent"]
+    assert [m["name"] for m in out["missing"]] == ["a-neighbour", "op-licensed-again"]
+    (gone,) = out["taken_off"]
+    assert (gone["teg_id"], gone["name"], gone["by"], gone["put_back"], gone["heard"]) == (
+        "teg-a-neighbour", "a-neighbour", "RegistryQuarantined", "lift_quarantine", True)
+    async with w.sessions() as db:
+        neighbour = (await db.execute(select(models.PeerRegistry.id).where(models.PeerRegistry.name == "a-neighbour"))).scalar_one()
+    assert gone["peer_id"] == neighbour                               # what the page's reactivate act needs
+    assert dt.datetime.fromisoformat(gone["at"]).tzinfo is not None
+    before = list(w.ledger.calls)
+    w.ledger.away = True
+    async with w.sessions() as db:
+        out = await ledger_partner_list(db=db, current_admin=w.owner)
+    assert (out["ledger"], out["holds"], out["missing"]) == (None, None, None) and len(out["taken_off"]) == 1
+    assert w.ledger.calls == before                                   # read only
+
+
+async def test_the_first_removal_keeps_its_name_beside_its_time(w):
+    await reactor_helpers.remove_partner_on_teg("teg-x", source_label="FederationLicenseSuspended")
+    await reactor_helpers.remove_partner_on_teg("teg-x", source_label="RegistryQuarantined")
+    assert (await reactor_helpers.removed_partners())["x"].by == "FederationLicenseSuspended"

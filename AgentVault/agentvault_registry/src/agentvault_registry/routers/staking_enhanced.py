@@ -9,7 +9,7 @@ This module implements the Economic Engine (Strike Package 1) with:
 - Real-time TEG Layer integration
 """
 from typing import Annotated, Optional, Dict, Any, List
-from fastapi import APIRouter, Depends, HTTPException, status, Header, BackgroundTasks, Query, Security
+from fastapi import APIRouter, Depends, HTTPException, status, Header, BackgroundTasks, Query, Response, Security
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, and_, func
 from decimal import Decimal
@@ -26,7 +26,6 @@ from ..core.staking_gate import (  # §BAFIN
 from ..models import (
     Agent,
     Developer,
-    IdempotencyKey,
     Stake,
     StakeTransaction,
     StakingReward,
@@ -43,7 +42,8 @@ from ..schemas_enhanced import (
 from .utils import get_current_agent
 from agentvault_registry.security import require_agent_permission  # IRONKEY
 from agentvault_registry.core.frame_currency import frame_currency
-from ..teg_client import get_teg_client, TEGClientError
+from ..teg_client import get_teg_client, TEGBalanceError, TEGClientError, TEGNumberUsedError
+from ..services.units_number import move_number
 from ..event_emitter import get_event_emitter, said as _emit_said
 # from ..crud import crud_governance  # For voting power calculations - TODO: Implement
 
@@ -60,46 +60,24 @@ def get_agent_staked_balance(agent) -> Decimal:
     return Decimal(str(getattr(agent, 'staked_balance', 0)))
 
 
-class StakingService:
-    """Service class for staking operations with idempotency and atomicity."""
-    
-    @staticmethod
-    async def check_idempotency(
-        db: AsyncSession,
-        idempotency_key: str,
-        agent_id: str
-    ) -> Optional[Dict[str, Any]]:
-        """Check if this operation was already performed."""
-        result = await db.execute(
-            select(IdempotencyKey).where(
-                and_(
-                    IdempotencyKey.key == idempotency_key,
-                    IdempotencyKey.agent_id == agent_id,
-                    IdempotencyKey.created_at > datetime.now(timezone.utc) - timedelta(hours=24)
-                )
-            )
-        )
-        key_record = result.scalar_one_or_none()
-        if key_record:
-            return key_record.response_data
+async def _hold_agent(db: AsyncSession, agent) -> None:
+    """92-UK2: the agent's row, held until this transaction ends and read as it is now: two releases of one agent take
+    turns, so the second one reads what the first one left. A slash takes the same hold (services/force_unstake)."""
+    await db.execute(select(Agent).where(Agent.id == agent.id).with_for_update(key_share=True)
+                     .execution_options(populate_existing=True))
+
+
+async def _recorded_lock(db: AsyncSession, teg_client, agent, number: str) -> Optional["StakeTransactionRead"]:
+    """92-UK2: the answer of the lock recorded here under `number`, or None when it is not recorded (yet)."""
+    if (await db.execute(select(Stake).where(Stake.id == number))).scalar_one_or_none() is None:
         return None
-    
-    @staticmethod
-    async def save_idempotency(
-        db: AsyncSession,
-        idempotency_key: str,
-        agent_id: str,
-        response_data: Dict[str, Any]
-    ):
-        """Save idempotency key and response for future requests."""
-        key_record = IdempotencyKey(
-            key=idempotency_key,
-            agent_id=agent_id,
-            response_data=response_data,
-            created_at=datetime.now(timezone.utc)
-        )
-        db.add(key_record)
-        await db.commit()
+    made = (await db.execute(select(StakeTransaction).where(and_(
+        StakeTransaction.stake_id == number, StakeTransaction.transaction_type == "stake")))).scalar_one()
+    return StakeTransactionRead(
+        transaction_id=made.id, stake_id=number, agent_did=agent.did, amount=str(made.amount),
+        transaction_type="stake", timestamp=made.timestamp.isoformat(), status="completed",
+        new_staked_balance=str(get_agent_staked_balance(agent)),
+        new_liquid_balance=str(await teg_client.get_balance(agent.did)))
 
 
 async def dispatch_position_updated(agent_did: str, remainders, transaction_id) -> int:
@@ -128,7 +106,8 @@ async def stake_tokens(
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_agent: Annotated[Agent, Security(require_agent_permission("staking.manage"))],
-    idempotency_key: Annotated[Optional[str], Header()] = None
+    idempotency_key: Annotated[Optional[str], Header()] = None,
+    http_response: Response = None,
 ) -> StakeTransactionRead:
     """
     Lock units in a position (an amount and a lock period in days) for the calling agent.
@@ -139,184 +118,199 @@ async def stake_tokens(
     off on the public network; with it off the position carries no rate.
 
     The amount must be at least the registry's minimum (`STAKING_MIN_STAKE_AMOUNT`, 10 by default) and at most the
-    agent's liquid balance (400 otherwise); 503 when the TEG cannot be reached. An `Idempotency-Key` header makes a
-    retry answer the first result for 24 hours. Needs an agent token with the `staking.manage` permission.
+    agent's liquid balance (400 otherwise); 503 when the TEG cannot be reached. With an `Idempotency-Key` header the
+    request locks once: a repeat answers the first result (24 hours), and a repeat after an answer that was lost
+    writes the missing position without locking again. A key whose lock was not recorded yet answers 409 to another
+    amount. Needs an agent token with the `staking.manage` permission.
     """
-    # Check idempotency if key provided
-    if idempotency_key:
-        existing_response = await StakingService.check_idempotency(
-            db, idempotency_key, current_agent.did
-        )
-        if existing_response is not None:
-            logger.info(f"Idempotent request detected for key: {idempotency_key}")
-            return StakeTransactionRead(**existing_response)
-    
-    # Validate stake amount
-    if stake_request.amount <= Decimal("0"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Lock amount must be positive"
-        )
-    
-    # Check minimum stake requirement
-    MIN_STAKE_AMOUNT = money_knob("STAKING_MIN_STAKE_AMOUNT", "10.0")
-    if stake_request.amount < MIN_STAKE_AMOUNT:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Minimum lock amount is {MIN_STAKE_AMOUNT} {frame_currency()}"
-        )
-    
-    # Begin atomic transaction
-    try:
-        # Get current TEG balance
-        teg_client = get_teg_client()
-        current_balance = await teg_client.get_balance(current_agent.did)
-        
-        if current_balance < stake_request.amount:
+    from ..services.idempotency.cache import agent_caller, run_once
+
+    # 92-UK2: the TEG keeps this number on the lock's row, so asking it again under one key locks nothing more. The attempt
+    # is therefore never marked as sent: a repeat after an answer that was lost runs, and writes the missing position
+    number = move_number("lock", current_agent.did, idempotency_key) if idempotency_key else None
+
+    async def _act(_attempt):
+        # Validate stake amount
+        if stake_request.amount <= Decimal("0"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Insufficient balance. Available: {current_balance} {frame_currency()}, Requested: {stake_request.amount} {frame_currency()}"
+                detail="Lock amount must be positive"
             )
+    
+        # Check minimum stake requirement
+        MIN_STAKE_AMOUNT = money_knob("STAKING_MIN_STAKE_AMOUNT", "10.0")
+        if stake_request.amount < MIN_STAKE_AMOUNT:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Minimum lock amount is {MIN_STAKE_AMOUNT} {frame_currency()}"
+            )
+    
+        # Begin atomic transaction
+        try:
+            # Get current TEG balance
+            teg_client = get_teg_client()
+            current_balance = await teg_client.get_balance(current_agent.did)
         
-        # Compute dynamic APY for this lock period. §BAFIN (2026-10-01): a position opened while staking rewards are
-        # switched off carries no rate (it is a lock for governance weight, nothing more), so none is stored.
-        # §DOCSFIX review (CB-124): computed BEFORE the TEG locks anything. It reads the policy document, the
-        # registry's locked total and the TEG treasury, none of which this lock changes, and a read that fails after the
-        # lock left locked units on the TEG with no position here to unstake them from.
-        if staking_rewards_enabled():
-            from ..services.dynamic_apy_engine import policy_apy_engine   # §DOCSFIX CB-124: the rate the policy pays
-            apy_engine = await policy_apy_engine(db)
-            dynamic_apy = await apy_engine.calculate_current_apy(
-                db, stake_request.lock_period
-            )
-        else:
-            dynamic_apy = 0.0
+            # 92-UK2: with a key the TEG is asked even so: it may answer from the lock this key has made already
+            if current_balance < stake_request.amount and not number:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Insufficient balance. Available: {current_balance} {frame_currency()}, Requested: {stake_request.amount} {frame_currency()}"
+                )
+        
+            # Compute dynamic APY for this lock period. §BAFIN (2026-10-01): a position opened while staking rewards are
+            # switched off carries no rate (it is a lock for governance weight, nothing more), so none is stored.
+            # §DOCSFIX review (CB-124): computed BEFORE the TEG locks anything. It reads the policy document, the
+            # registry's locked total and the TEG treasury, none of which this lock changes, and a read that fails after the
+            # lock left locked units on the TEG with no position here to unstake them from.
+            if staking_rewards_enabled():
+                from ..services.dynamic_apy_engine import policy_apy_engine   # §DOCSFIX CB-124: the rate the policy pays
+                apy_engine = await policy_apy_engine(db)
+                dynamic_apy = await apy_engine.calculate_current_apy(
+                    db, stake_request.lock_period
+                )
+            else:
+                dynamic_apy = 0.0
 
-        # Lock tokens in TEG Layer
-        stake_result = await teg_client.stake_tokens(
-            agent_id=current_agent.did,
-            amount=stake_request.amount
-        )
+            # Lock tokens in TEG Layer
+            stake_result = await teg_client.stake_tokens(
+                agent_id=current_agent.did,
+                amount=stake_request.amount,
+                **({"transaction_id": number} if number else {}),
+            )
+            await _hold_agent(db, current_agent)
+            if number:
+                recorded = await _recorded_lock(db, teg_client, current_agent, number)
+                if recorded is not None:
+                    await db.rollback()
+                    return recorded
         
-        # Create stake record in Registry
-        # P3/D2: Compute lock_expiry_at and ve_power_snapshot
-        stake_time = datetime.now(timezone.utc)
-        lock_expiry = stake_time + timedelta(days=stake_request.lock_period) if stake_request.lock_period > 0 else None
+            # Create stake record in Registry
+            # P3/D2: Compute lock_expiry_at and ve_power_snapshot
+            stake_time = datetime.now(timezone.utc)
+            lock_expiry = stake_time + timedelta(days=stake_request.lock_period) if stake_request.lock_period > 0 else None
         
-        from ..services.vetoken_calculator import vetoken_calculator
-        ve_snapshot = vetoken_calculator.calculate_position_power(
-            amount=stake_request.amount,
-            lock_period_days=stake_request.lock_period,
-            staked_at=stake_time,
-            now=stake_time
-        )
-        
-        stake = Stake(
-            id=str(uuid.uuid4()),
-            agent_id=current_agent.id,
-            agent_did=current_agent.did,
-            amount=stake_request.amount,
-            staked_at=stake_time,
-            is_active=True,
-            teg_stake_id=stake_result.get("stake_id"),
-            lock_period_days=stake_request.lock_period,
-            apy_rate=Decimal(str(dynamic_apy)),
-            lock_expiry_at=lock_expiry,
-            ve_power_snapshot=ve_snapshot
-        )
-        db.add(stake)
-        
-        # Create transaction record
-        transaction = StakeTransaction(
-            id=str(uuid.uuid4()),
-            agent_id=current_agent.id,
-            stake_id=stake.id,
-            transaction_type="stake",
-            amount=stake_request.amount,
-            timestamp=datetime.now(timezone.utc),
-            teg_transaction_id=stake_result.get("transaction_id")
-        )
-        db.add(transaction)
-        
-        # Update agent's staked balance
-        current_staked = get_agent_staked_balance(current_agent)
-        new_staked_balance = current_staked + stake_request.amount
-        
-        if hasattr(current_agent, 'staked_balance'):
-            current_agent.staked_balance = new_staked_balance
-        # Also update liquid_balance cache so DB stays in sync with ES/TEG
-        if hasattr(current_agent, 'liquid_balance'):
-            current_agent.liquid_balance = max(Decimal("0"), Decimal(str(current_agent.liquid_balance)) - stake_request.amount)
-
-        # Commit database changes
-        await db.commit()
-        await db.refresh(stake)
-        await db.refresh(transaction)
-        
-        # Prepare response
-        response_data = {
-            "transaction_id": transaction.id,
-            "stake_id": stake.id,
-            "agent_did": current_agent.did,
-            "amount": str(stake_request.amount),
-            "transaction_type": "stake",
-            "timestamp": transaction.timestamp.isoformat(),
-            "status": "completed",
-            "new_staked_balance": str(new_staked_balance),
-            "new_liquid_balance": str(current_balance - stake_request.amount)
-        }
-        
-        # Save idempotency key if provided
-        if idempotency_key:
-            await StakingService.save_idempotency(
-                db, idempotency_key, current_agent.did, response_data
+            from ..services.vetoken_calculator import vetoken_calculator
+            ve_snapshot = vetoken_calculator.calculate_position_power(
+                amount=stake_request.amount,
+                lock_period_days=stake_request.lock_period,
+                staked_at=stake_time,
+                now=stake_time
             )
         
-        # OWL20-PREP: Emit TokensStaked to Event Store (async)
-        background_tasks.add_task(
-            emit_staking_event,
-            event_type="stake.completed",
-            agent_did=current_agent.did,
-            amount=stake_request.amount,
-            # §PlanB-① (2026-06-01): emit the TEG transaction id (what getMyTegTransactions
-            # returns — the lock movement), NOT the local StakeTransaction.id, so
-            # getTegTransactionDetail resolves the id the user actually sees.
-            transaction_id=(transaction.teg_transaction_id or transaction.id),
-            stake_id=stake.id,
-            # §MEMBERSHIP (agentvault2-15's finding): every TokensStaked said 7 days, the helper's default.
-            lock_period_days=stake.lock_period_days,
-        )
+            stake = Stake(
+                id=number or str(uuid.uuid4()),
+                agent_id=current_agent.id,
+                agent_did=current_agent.did,
+                amount=stake_request.amount,
+                staked_at=stake_time,
+                is_active=True,
+                teg_stake_id=stake_result.get("stake_id"),
+                lock_period_days=stake_request.lock_period,
+                apy_rate=Decimal(str(dynamic_apy)),
+                lock_expiry_at=lock_expiry,
+                ve_power_snapshot=ve_snapshot
+            )
+            db.add(stake)
         
-        logger.info(f"Stake completed: {transaction.id} for agent {current_agent.did}")
-        # A1 (2026-07-24): staking.position_created was subscribable but never fired.
-        import asyncio as _aio
-        from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-        _aio.create_task(dispatch_webhook_for_agents(
-            "staking.position_created",
-            {"agent_did": current_agent.did, "amount": str(stake_request.amount),
-             "stake_id": stake.id, "transaction_id": transaction.teg_transaction_id or transaction.id},
-            [current_agent.did], source_label="staking.stake"))
-        return StakeTransactionRead(**response_data)
+            # Create transaction record
+            transaction = StakeTransaction(
+                id=str(uuid.uuid4()),
+                agent_id=current_agent.id,
+                stake_id=stake.id,
+                transaction_type="stake",
+                amount=stake_request.amount,
+                timestamp=datetime.now(timezone.utc),
+                teg_transaction_id=stake_result.get("transaction_id")
+            )
+            db.add(transaction)
         
-    except TEGClientError as e:
-        logger.error(f"TEG communication error during staking: {str(e)}")
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="TEG Layer temporarily unavailable. Please try again."
-        )
-    except HTTPException:
-        # §DOCSTRIAGE D1: the route's own refusal (400 "Insufficient balance...") is the answer, as in unstake below;
-        # the catch-all turned it into a 500 "Failed to process the lock request".
-        await db.rollback()
-        raise
-    except Exception as e:
-        logger.exception(f"Unexpected error during staking: {str(e)}")
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to process the lock request"
-        )
+            # Update agent's staked balance
+            current_staked = get_agent_staked_balance(current_agent)
+            new_staked_balance = current_staked + stake_request.amount
+        
+            if hasattr(current_agent, 'staked_balance'):
+                current_agent.staked_balance = new_staked_balance
+            # Also update liquid_balance cache so DB stays in sync with ES/TEG
+            if hasattr(current_agent, 'liquid_balance'):
+                current_agent.liquid_balance = max(Decimal("0"), Decimal(str(current_agent.liquid_balance)) - stake_request.amount)
+
+            # Commit database changes
+            await db.commit()
+            await db.refresh(stake)
+            await db.refresh(transaction)
+        
+            # Prepare response
+            response_data = {
+                "transaction_id": transaction.id,
+                "stake_id": stake.id,
+                "agent_did": current_agent.did,
+                "amount": str(stake_request.amount),
+                "transaction_type": "stake",
+                "timestamp": transaction.timestamp.isoformat(),
+                "status": "completed",
+                "new_staked_balance": str(new_staked_balance),
+                "new_liquid_balance": str(stake_result.get("new_available_balance", current_balance - stake_request.amount))
+            }
+        
+            # OWL20-PREP: Emit TokensStaked to Event Store (async)
+            background_tasks.add_task(
+                emit_staking_event,
+                event_type="stake.completed",
+                agent_did=current_agent.did,
+                amount=stake_request.amount,
+                # §PlanB-① (2026-06-01): emit the TEG transaction id (what getMyTegTransactions
+                # returns — the lock movement), NOT the local StakeTransaction.id, so
+                # getTegTransactionDetail resolves the id the user actually sees.
+                transaction_id=(transaction.teg_transaction_id or transaction.id),
+                stake_id=stake.id,
+                # §MEMBERSHIP (agentvault2-15's finding): every TokensStaked said 7 days, the helper's default.
+                lock_period_days=stake.lock_period_days,
+            )
+        
+            logger.info(f"Stake completed: {transaction.id} for agent {current_agent.did}")
+            # A1 (2026-07-24): staking.position_created was subscribable but never fired.
+            import asyncio as _aio
+            from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+            _aio.create_task(dispatch_webhook_for_agents(
+                "staking.position_created",
+                {"agent_did": current_agent.did, "amount": str(stake_request.amount),
+                 "stake_id": stake.id, "transaction_id": transaction.teg_transaction_id or transaction.id},
+                [current_agent.did], source_label="staking.stake"))
+            return StakeTransactionRead(**response_data)
+        
+        except TEGNumberUsedError as e:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
+                f"A lock of {e.amount} {frame_currency()} went through under this Idempotency-Key and is not recorded here yet: "
+                f"ask again with that amount to record it. Nothing was locked now." if e.amount is not None else
+                "This Idempotency-Key stands for another move. Nothing was locked."))
+        except TEGBalanceError:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=(
+                f"Insufficient balance. Requested: {stake_request.amount} {frame_currency()}. Nothing was locked."))
+        except TEGClientError as e:
+            logger.error(f"TEG communication error during staking: {str(e)}")
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="TEG Layer temporarily unavailable. Please try again."
+            )
+        except HTTPException:
+            # §DOCSTRIAGE D1: the route's own refusal (400 "Insufficient balance...") is the answer, as in unstake below;
+            # the catch-all turned it into a 500 "Failed to process the lock request".
+            await db.rollback()
+            raise
+        except Exception as e:
+            logger.exception(f"Unexpected error during staking: {str(e)}")
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to process the lock request"
+            )
+
+    return await run_once("staking.stake", idempotency_key, stake_request.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response, run=_act)
 
 
 def _positions_for_unstake(active_stakes, position_id, amount, now):
@@ -365,7 +359,8 @@ async def unstake_tokens(
     background_tasks: BackgroundTasks,
     db: Annotated[AsyncSession, Depends(get_db)],
     current_agent: Annotated[Agent, Security(require_agent_permission("staking.manage"))],
-    idempotency_key: Annotated[Optional[str], Header()] = None
+    idempotency_key: Annotated[Optional[str], Header()] = None,
+    http_response: Response = None,
 ) -> StakeTransactionRead:
     """
     Release locked units of the calling agent back to its liquid balance.
@@ -376,217 +371,228 @@ async def unstake_tokens(
     (403, with its unlock date), an amount above the position is refused (400), and an id that is not an active
     position of this agent answers 404. Nothing is released on any refusal.
 
-    This works where locking is switched off, so locked units are never stuck. An `Idempotency-Key` header makes a
-    retry answer the first result for 24 hours. Needs an agent token with the `staking.manage` permission.
+    This works where locking is switched off, so locked units are never stuck. A position is released once: a repeat
+    after an answer that was lost records that release and releases nothing more (and answers 409 when it asks another
+    amount of that position). With an `Idempotency-Key` header a repeat answers the first result for 24 hours. Needs
+    an agent token with the `staking.manage` permission.
     """
-    # Check idempotency if key provided
-    if idempotency_key:
-        existing_response = await StakingService.check_idempotency(
-            db, idempotency_key, current_agent.did
-        )
-        if existing_response is not None:
-            return StakeTransactionRead(**existing_response)
-    
-    # Validate unstake amount
-    if unstake_request.amount <= Decimal("0"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Unlock amount must be positive"
-        )
-    
-    # Check current staked balance
-    current_staked = get_agent_staked_balance(current_agent)
-    if current_staked < unstake_request.amount:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Insufficient locked balance. Locked: {current_staked} {frame_currency()}, Requested: {unstake_request.amount} {frame_currency()}"
-        )
-    
-    try:
-        # Get active stakes for partial unstaking
-        result = await db.execute(
-            select(Stake).where(
-                and_(
-                    Stake.agent_id == current_agent.id,
-                    Stake.is_active == True
-                )
-            ).order_by(Stake.staked_at.asc())  # FIFO unstaking
-        )
-        active_stakes = result.scalars().all()
-        
-        if not active_stakes:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No active locks found"
-            )
-        
-        # Pre-validate: check which positions are unlocked and available (dry run)
-        now = datetime.now(timezone.utc)
-        # §FESUITE: one named position, or the original oldest-first walk (refusals touch nothing)
-        active_stakes = _positions_for_unstake(active_stakes, unstake_request.position_id, unstake_request.amount, now)
-        available_unlocked = Decimal("0")
-        for stake in active_stakes:
-            lock_days = getattr(stake, 'lock_period_days', 0) or 0
-            if lock_days > 0:
-                unlock_at = stake.staked_at + timedelta(days=lock_days)
-                if now < unlock_at:
-                    continue  # Still locked, skip
-            available_unlocked += stake.amount
-        
-        if available_unlocked < unstake_request.amount:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Insufficient unlocked balance. Available: {available_unlocked} {frame_currency()}, Requested: {unstake_request.amount} {frame_currency()}. Some positions are still locked."
-            )
-        
-        # Unlock tokens in TEG Layer (safe — we validated above)
-        teg_client = get_teg_client()
-        unstake_result = await teg_client.unstake_tokens(
-            agent_id=current_agent.did,
-            amount=unstake_request.amount
-        )
-        
-        # Process unstaking (FIFO) — lock_period_days controls cooldown per position
-        remaining_to_unstake = unstake_request.amount
-        unstaked_stakes = []
-        remainder_stakes = []   # D6-763: positions that go on after a partial release (their holder is told: position_updated)
-        
-        for stake in active_stakes:
-            if remaining_to_unstake <= 0:
-                break
-            
-            # Check this position's lock period (flexible = 0 = no cooldown)
-            lock_days = getattr(stake, 'lock_period_days', 0) or 0
-            if lock_days > 0:
-                unlock_at = stake.staked_at + timedelta(days=lock_days)
-                if now < unlock_at:
-                    continue  # Skip locked positions, try next in FIFO
-                
-            if stake.amount <= remaining_to_unstake:
-                # Fully unstake this stake
-                stake.is_active = False
-                stake.unstaked_at = now
-                remaining_to_unstake -= stake.amount
-                unstaked_stakes.append(stake)
-            else:
-                # Partially unstake
-                unstake_amount = remaining_to_unstake
-                # §V0048 F6 fix: `remaining_amount` was referenced below but NEVER defined
-                # → NameError → 500 on EVERY partial unstake (any unstake that splits a
-                # larger FIFO position), AFTER the TEG unlock had already committed → the
-                # registry stake was rolled back while TEG/ES decremented → staked drift.
-                # It is the staked amount left in this position after the partial removal.
-                remaining_amount = stake.amount - unstake_amount
+    from ..services.idempotency.cache import agent_caller, run_once
 
-                # Create new stake for remaining amount
-                # P3/D2: Preserve lock_expiry_at, recalculate ve_power for reduced amount
-                # (ve scales linearly with the remaining principal: V_new = V * remaining/original).
-                new_stake = Stake(
-                    id=str(uuid.uuid4()),
-                    agent_id=current_agent.id,
+    # 92-UK2: every release carries the number of its position, so asking again releases nothing more: never marked as
+    # sent, a repeat after an answer that was lost runs and records the release
+    async def _act(_attempt):
+        # Validate unstake amount
+        if unstake_request.amount <= Decimal("0"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Unlock amount must be positive"
+            )
+    
+        # Check current staked balance
+        await _hold_agent(db, current_agent)     # 92-UK2: held until the release is written
+        current_staked = get_agent_staked_balance(current_agent)
+        if current_staked < unstake_request.amount:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Insufficient locked balance. Locked: {current_staked} {frame_currency()}, Requested: {unstake_request.amount} {frame_currency()}"
+            )
+    
+        try:
+            # Get active stakes for partial unstaking
+            result = await db.execute(
+                select(Stake).where(
+                    and_(
+                        Stake.agent_id == current_agent.id,
+                        Stake.is_active == True
+                    )
+                ).order_by(Stake.staked_at.asc())  # FIFO unstaking
+            )
+            active_stakes = result.scalars().all()
+        
+            if not active_stakes:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="No active locks found"
+                )
+        
+            # Pre-validate: check which positions are unlocked and available (dry run)
+            now = datetime.now(timezone.utc)
+            # §FESUITE: one named position, or the original oldest-first walk (refusals touch nothing)
+            active_stakes = _positions_for_unstake(active_stakes, unstake_request.position_id, unstake_request.amount, now)
+            available_unlocked = Decimal("0")
+            for stake in active_stakes:
+                lock_days = getattr(stake, 'lock_period_days', 0) or 0
+                if lock_days > 0:
+                    unlock_at = stake.staked_at + timedelta(days=lock_days)
+                    if now < unlock_at:
+                        continue  # Still locked, skip
+                available_unlocked += stake.amount
+        
+            if available_unlocked < unstake_request.amount:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Insufficient unlocked balance. Available: {available_unlocked} {frame_currency()}, Requested: {unstake_request.amount} {frame_currency()}. Some positions are still locked."
+                )
+        
+            # Unlock tokens in the TEG (safe: validated above). 92-UK2: position by position, each under the number of its
+            # position, so one position is released once, and a repeat after a lost answer is answered from the TEG's rows
+            takes, wanted = [], unstake_request.amount
+            for stake in active_stakes:
+                if wanted <= 0:
+                    break
+                lock_days = getattr(stake, 'lock_period_days', 0) or 0
+                if lock_days > 0 and now < stake.staked_at + timedelta(days=lock_days):
+                    continue
+                takes.append((stake, min(stake.amount, wanted)))
+                wanted -= takes[-1][1]
+            teg_client = get_teg_client()
+            releases = []
+            for stake, take in takes:
+                try:
+                    made = await teg_client.unstake_tokens(
+                        agent_id=current_agent.did, amount=take,
+                        transaction_id=move_number("release", current_agent.did, stake.id))
+                except TEGNumberUsedError as e:
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=(
+                        f"A release of {e.amount} {frame_currency()} from position {stake.id} went through and is not recorded "
+                        f"here yet: ask to unlock {e.amount} {frame_currency()} from that position to record it. Nothing was "
+                        f"unlocked now." if e.amount is not None else
+                        f"Position {stake.id} has a release that stands for another move. Nothing was unlocked."))
+                except TEGBalanceError:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=(
+                        f"The TEG holds less locked than asked. Nothing was recorded here for position {stake.id}."))
+                releases.append((stake, take, made.get("transaction_id")))
+        
+            # Process unstaking (FIFO) — lock_period_days controls cooldown per position
+            remaining_to_unstake = unstake_request.amount
+            unstaked_stakes = []
+            remainder_stakes = []   # D6-763: positions that go on after a partial release (their holder is told: position_updated)
+        
+            for stake, _take, _teg_tx in releases:
+                if stake.amount <= remaining_to_unstake:
+                    # Fully unstake this stake
+                    stake.is_active = False
+                    stake.unstaked_at = now
+                    remaining_to_unstake -= stake.amount
+                    unstaked_stakes.append(stake)
+                else:
+                    # Partially unstake
+                    unstake_amount = remaining_to_unstake
+                    # §V0048 F6 fix: `remaining_amount` was referenced below but NEVER defined
+                    # → NameError → 500 on EVERY partial unstake (any unstake that splits a
+                    # larger FIFO position), AFTER the TEG unlock had already committed → the
+                    # registry stake was rolled back while TEG/ES decremented → staked drift.
+                    # It is the staked amount left in this position after the partial removal.
+                    remaining_amount = stake.amount - unstake_amount
+
+                    # Create new stake for remaining amount
+                    # P3/D2: Preserve lock_expiry_at, recalculate ve_power for reduced amount
+                    # (ve scales linearly with the remaining principal: V_new = V * remaining/original).
+                    new_stake = Stake(
+                        id=str(uuid.uuid4()),
+                        agent_id=current_agent.id,
+                        agent_did=current_agent.did,
+                        amount=remaining_amount,
+                        staked_at=stake.staked_at,
+                        is_active=True,
+                        teg_stake_id=stake.teg_stake_id,
+                        lock_period_days=stake.lock_period_days,
+                        apy_rate=stake.apy_rate,
+                        lock_expiry_at=getattr(stake, 'lock_expiry_at', None),
+                        ve_power_snapshot=float(remaining_amount) * (getattr(stake, 've_power_snapshot', 0.0) / max(float(stake.amount), 1.0))
+                    )
+                    db.add(new_stake)
+                    remainder_stakes.append(new_stake)
+                
+                    # Update original stake
+                    stake.amount = unstake_amount
+                    stake.is_active = False
+                    stake.unstaked_at = now
+                    unstaked_stakes.append(stake)
+                
+                    remaining_to_unstake = Decimal("0")
+        
+            # One record per position released, each naming the TEG's row of its release
+            transactions = [StakeTransaction(
+                id=str(uuid.uuid4()),
+                agent_id=current_agent.id,
+                stake_id=stake.id,
+                transaction_type="unstake",
+                amount=take,
+                timestamp=datetime.now(timezone.utc),
+                teg_transaction_id=teg_tx
+            ) for stake, take, teg_tx in releases]
+            db.add_all(transactions)
+            transaction = transactions[0]
+        
+            # Update agent's staked balance
+            new_staked_balance = get_agent_staked_balance(current_agent) - unstake_request.amount
+            if hasattr(current_agent, 'staked_balance'):
+                current_agent.staked_balance = new_staked_balance
+            # Also update liquid_balance cache so DB stays in sync with ES/TEG
+            if hasattr(current_agent, 'liquid_balance'):
+                current_agent.liquid_balance = Decimal(str(current_agent.liquid_balance)) + unstake_request.amount
+
+            # Commit changes
+            await db.commit()
+            await db.refresh(transaction)
+
+            # Get new liquid balance from TEG
+            new_liquid_balance = await teg_client.get_balance(current_agent.did)
+        
+            # Prepare response
+            response_data = {
+                "transaction_id": transaction.id,
+                "stake_id": transaction.stake_id,
+                "agent_did": current_agent.did,
+                "amount": str(unstake_request.amount),
+                "transaction_type": "unstake",
+                "timestamp": transaction.timestamp.isoformat(),
+                "status": "completed",
+                "new_staked_balance": str(new_staked_balance),
+                "new_liquid_balance": str(new_liquid_balance)
+            }
+        
+            # OWL20-PREP: Emit TokensUnstaked to Event Store (async), one per release the TEG made
+            for released in transactions:
+                background_tasks.add_task(
+                    emit_staking_event,
+                    event_type="unstake.completed",
                     agent_did=current_agent.did,
-                    amount=remaining_amount,
-                    staked_at=stake.staked_at,
-                    is_active=True,
-                    teg_stake_id=stake.teg_stake_id,
-                    lock_period_days=stake.lock_period_days,
-                    apy_rate=stake.apy_rate,
-                    lock_expiry_at=getattr(stake, 'lock_expiry_at', None),
-                    ve_power_snapshot=float(remaining_amount) * (getattr(stake, 've_power_snapshot', 0.0) / max(float(stake.amount), 1.0))
+                    amount=released.amount,
+                    # §PlanB-① (2026-06-01): emit the TEG transaction id (what getMyTegTransactions shows), not the local row id.
+                    transaction_id=(released.teg_transaction_id or released.id),
+                    stake_id=released.stake_id
                 )
-                db.add(new_stake)
-                remainder_stakes.append(new_stake)
-                
-                # Update original stake
-                stake.amount = unstake_amount
-                stake.is_active = False
-                stake.unstaked_at = now
-                unstaked_stakes.append(stake)
-                
-                remaining_to_unstake = Decimal("0")
         
-        # Create unstake transaction
-        transaction = StakeTransaction(
-            id=str(uuid.uuid4()),
-            agent_id=current_agent.id,
-            stake_id=unstaked_stakes[0].id if unstaked_stakes else None,
-            transaction_type="unstake",
-            amount=unstake_request.amount,
-            timestamp=datetime.now(timezone.utc),
-            teg_transaction_id=unstake_result.get("transaction_id")
-        )
-        db.add(transaction)
+            logger.info(f"Unstake completed: {transaction.id} for agent {current_agent.did}")
+            # A1 (2026-07-24): staking.position_closed was subscribable but never fired.
+            import asyncio as _aio
+            from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+            _aio.create_task(dispatch_webhook_for_agents(
+                "staking.position_closed",
+                {"agent_did": current_agent.did, "amount": str(unstake_request.amount),
+                 "transaction_id": transaction.teg_transaction_id or transaction.id},
+                [current_agent.did], source_label="staking.unstake"))
+            # D6-763 (V0663): a position released in part goes on as a smaller one: that is what staking.position_updated says
+            # (it was subscribable and documented "accepted but never sent"). One event per remainder, after the commit.
+            _aio.create_task(dispatch_position_updated(
+                current_agent.did, remainder_stakes, transaction.teg_transaction_id or transaction.id))
+            return StakeTransactionRead(**response_data)
         
-        # Update agent's staked balance
-        new_staked_balance = get_agent_staked_balance(current_agent) - unstake_request.amount
-        if hasattr(current_agent, 'staked_balance'):
-            current_agent.staked_balance = new_staked_balance
-        # Also update liquid_balance cache so DB stays in sync with ES/TEG
-        if hasattr(current_agent, 'liquid_balance'):
-            current_agent.liquid_balance = Decimal(str(current_agent.liquid_balance)) + unstake_request.amount
-
-        # Commit changes
-        await db.commit()
-        await db.refresh(transaction)
-
-        # Get new liquid balance from TEG
-        new_liquid_balance = await teg_client.get_balance(current_agent.did)
-        
-        # Prepare response
-        response_data = {
-            "transaction_id": transaction.id,
-            "stake_id": transaction.stake_id,
-            "agent_did": current_agent.did,
-            "amount": str(unstake_request.amount),
-            "transaction_type": "unstake",
-            "timestamp": transaction.timestamp.isoformat(),
-            "status": "completed",
-            "new_staked_balance": str(new_staked_balance),
-            "new_liquid_balance": str(new_liquid_balance)
-        }
-        
-        # Save idempotency key if provided
-        if idempotency_key:
-            await StakingService.save_idempotency(
-                db, idempotency_key, current_agent.did, response_data
+        except HTTPException:
+            await db.rollback()
+            raise
+        except Exception as e:
+            logger.exception(f"Unexpected error during unstaking: {str(e)}")
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to process the unlock request"
             )
-        
-        # OWL20-PREP: Emit TokensUnstaked to Event Store (async)
-        background_tasks.add_task(
-            emit_staking_event,
-            event_type="unstake.completed",
-            agent_did=current_agent.did,
-            amount=unstake_request.amount,
-            # §PlanB-① (2026-06-01): emit the TEG transaction id (what getMyTegTransactions shows), not the local row id.
-            transaction_id=(transaction.teg_transaction_id or transaction.id),
-            stake_id=unstaked_stakes[0].id if unstaked_stakes else None
-        )
-        
-        logger.info(f"Unstake completed: {transaction.id} for agent {current_agent.did}")
-        # A1 (2026-07-24): staking.position_closed was subscribable but never fired.
-        import asyncio as _aio
-        from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-        _aio.create_task(dispatch_webhook_for_agents(
-            "staking.position_closed",
-            {"agent_did": current_agent.did, "amount": str(unstake_request.amount),
-             "transaction_id": transaction.teg_transaction_id or transaction.id},
-            [current_agent.did], source_label="staking.unstake"))
-        # D6-763 (V0663): a position released in part goes on as a smaller one: that is what staking.position_updated says
-        # (it was subscribable and documented "accepted but never sent"). One event per remainder, after the commit.
-        _aio.create_task(dispatch_position_updated(
-            current_agent.did, remainder_stakes, transaction.teg_transaction_id or transaction.id))
-        return StakeTransactionRead(**response_data)
-        
-    except HTTPException:
-        await db.rollback()
-        raise
-    except Exception as e:
-        logger.exception(f"Unexpected error during unstaking: {str(e)}")
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to process the unlock request"
-        )
+
+    return await run_once("staking.unstake", idempotency_key, unstake_request.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response, run=_act)
 
 
 @router.get("/balance", response_model=StakeBalanceResponse, summary="Get the locked balance")
@@ -1046,7 +1052,8 @@ async def claim_staking_rewards(
     background_tasks: BackgroundTasks = None,
     db: Annotated[AsyncSession, Depends(get_db)] = None,
     current_agent: Annotated[Agent, Security(require_agent_permission("staking.manage"))] = None,
-    idempotency_key: Annotated[Optional[str], Header()] = None
+    idempotency_key: Annotated[Optional[str], Header()] = None,
+    http_response: Response = None,
 ) -> Dict[str, Any]:
     """
     Retired: claims nothing on a default registry.
@@ -1092,138 +1099,131 @@ async def claim_staking_rewards(
             detail=("Payouts on locked units are not claimed: where a registry makes them, the distributor "
                     "pays them automatically from the fee_collector/treasury waterfall."),
         )
-    # Check idempotency if key provided
-    if idempotency_key:
-        existing_response = await StakingService.check_idempotency(
-            db, idempotency_key, current_agent.did
-        )
-        if existing_response is not None:
-            return existing_response
-    
-    try:
-        # Build query for rewards
-        rewards_query = select(StakingReward).where(
-            and_(
-                StakingReward.agent_id == current_agent.id,
-                StakingReward.is_claimed == False
+    from ..services.idempotency.cache import agent_caller, run_once
+
+    async def _act(_attempt):
+        try:
+            # Build query for rewards
+            rewards_query = select(StakingReward).where(
+                and_(
+                    StakingReward.agent_id == current_agent.id,
+                    StakingReward.is_claimed == False
+                )
             )
-        )
         
-        # If position_id specified, filter by stake
-        if position_id:
-            # Verify stake ownership
-            stake_result = await db.execute(
-                select(Stake).where(
-                    and_(
-                        Stake.id == position_id,
-                        Stake.agent_id == current_agent.id
+            # If position_id specified, filter by stake
+            if position_id:
+                # Verify stake ownership
+                stake_result = await db.execute(
+                    select(Stake).where(
+                        and_(
+                            Stake.id == position_id,
+                            Stake.agent_id == current_agent.id
+                        )
                     )
                 )
-            )
-            stake = stake_result.scalar_one_or_none()
-            if not stake:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Position not found"
-                )
+                stake = stake_result.scalar_one_or_none()
+                if not stake:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Position not found"
+                    )
             
-            rewards_query = rewards_query.where(StakingReward.stake_id == position_id)
+                rewards_query = rewards_query.where(StakingReward.stake_id == position_id)
         
-        # Get unclaimed rewards — FOR UPDATE locks the reward rows so a concurrent
-        # claim serializes behind this one and finds them already claimed (closes the
-        # double-pay race where two claims both read the same unclaimed set and both pay).
-        result = await db.execute(rewards_query.with_for_update())
-        unclaimed_rewards = result.scalars().all()
+            # Get unclaimed rewards — FOR UPDATE locks the reward rows so a concurrent
+            # claim serializes behind this one and finds them already claimed (closes the
+            # double-pay race where two claims both read the same unclaimed set and both pay).
+            result = await db.execute(rewards_query.with_for_update())
+            unclaimed_rewards = result.scalars().all()
         
-        if not unclaimed_rewards:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No payouts to claim"
+            if not unclaimed_rewards:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No payouts to claim"
+                )
+        
+            # Calculate total claim amount
+            total_claim = sum(reward.amount for reward in unclaimed_rewards)
+        
+            # Transfer rewards via TEG. 92-UK2: this send carries no number, so the key keeps the attempt once it is out
+            teg_client = get_teg_client()
+            _attempt.mark_dispatched()
+            claim_result = await teg_client.claim_rewards(
+                agent_id=current_agent.did,
+                amount=total_claim
             )
         
-        # Calculate total claim amount
-        total_claim = sum(reward.amount for reward in unclaimed_rewards)
-        
-        # Transfer rewards via TEG
-        teg_client = get_teg_client()
-        claim_result = await teg_client.claim_rewards(
-            agent_id=current_agent.did,
-            amount=total_claim
-        )
-        
-        # Create claim transaction
-        transaction = StakeTransaction(
-            id=str(uuid.uuid4()),
-            agent_id=current_agent.id,
-            stake_id=position_id,
-            transaction_type="claim_reward",
-            amount=total_claim,
-            timestamp=datetime.now(timezone.utc),
-            teg_transaction_id=claim_result.get("transaction_id"),
-            status="completed",
-            transaction_metadata={
-                "rewards_claimed": len(unclaimed_rewards),
-                "positions": list(set(r.stake_id for r in unclaimed_rewards))
-            }
-        )
-        db.add(transaction)
-        
-        # Mark rewards as claimed
-        for reward in unclaimed_rewards:
-            reward.is_claimed = True
-            reward.claimed_at = datetime.now(timezone.utc)
-            reward.claim_transaction_id = transaction.id
-        
-        # Update agent's liquid balance (if stored locally)
-        if hasattr(current_agent, 'liquid_balance'):
-            current_agent.liquid_balance += total_claim
-        
-        await db.commit()
-        
-        response_data = {
-            "transaction_id": transaction.id,
-            "amount_claimed": str(total_claim),
-            "timestamp": transaction.timestamp.isoformat(),
-            "status": "completed",
-            "positions_claimed": transaction.transaction_metadata["positions"]
-        }
-        
-        # Save idempotency key if provided
-        if idempotency_key:
-            await StakingService.save_idempotency(
-                db, idempotency_key, current_agent.did, response_data
-            )
-        
-        # OWL20-PREP: Emit TokensIssued (reward claim) to Event Store
-        if background_tasks:
-            background_tasks.add_task(
-                emit_staking_event,
-                event_type="claim_reward.completed",
-                agent_did=current_agent.did,
+            # Create claim transaction
+            transaction = StakeTransaction(
+                id=str(uuid.uuid4()),
+                agent_id=current_agent.id,
+                stake_id=position_id,
+                transaction_type="claim_reward",
                 amount=total_claim,
-                transaction_id=transaction.id
+                timestamp=datetime.now(timezone.utc),
+                teg_transaction_id=claim_result.get("transaction_id"),
+                status="completed",
+                transaction_metadata={
+                    "rewards_claimed": len(unclaimed_rewards),
+                    "positions": list(set(r.stake_id for r in unclaimed_rewards))
+                }
             )
+            db.add(transaction)
         
-        logger.info(f"Rewards claimed: {transaction.id} for agent {current_agent.did}")
-        # A1 (2026-07-24): staking.rewards_claimed was subscribable but never fired.
-        import asyncio as _aio
-        from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
-        _aio.create_task(dispatch_webhook_for_agents(
-            "staking.rewards_claimed",
-            {"agent_did": current_agent.did, "amount": str(total_claim), "transaction_id": transaction.id},
-            [current_agent.did], source_label="staking.claim"))
-        return response_data
+            # Mark rewards as claimed
+            for reward in unclaimed_rewards:
+                reward.is_claimed = True
+                reward.claimed_at = datetime.now(timezone.utc)
+                reward.claim_transaction_id = transaction.id
         
-    except HTTPException:
-        await db.rollback()
-        raise
-    except Exception as e:
-        logger.exception(f"Error claiming rewards: {str(e)}")
-        await db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to claim payouts"
-        )
+            # Update agent's liquid balance (if stored locally)
+            if hasattr(current_agent, 'liquid_balance'):
+                current_agent.liquid_balance += total_claim
+        
+            await db.commit()
+        
+            response_data = {
+                "transaction_id": transaction.id,
+                "amount_claimed": str(total_claim),
+                "timestamp": transaction.timestamp.isoformat(),
+                "status": "completed",
+                "positions_claimed": transaction.transaction_metadata["positions"]
+            }
+        
+            # OWL20-PREP: Emit TokensIssued (reward claim) to Event Store
+            if background_tasks:
+                background_tasks.add_task(
+                    emit_staking_event,
+                    event_type="claim_reward.completed",
+                    agent_did=current_agent.did,
+                    amount=total_claim,
+                    transaction_id=transaction.id
+                )
+        
+            logger.info(f"Rewards claimed: {transaction.id} for agent {current_agent.did}")
+            # A1 (2026-07-24): staking.rewards_claimed was subscribable but never fired.
+            import asyncio as _aio
+            from agentvault_registry.background_tasks.reactor_helpers import dispatch_webhook_for_agents
+            _aio.create_task(dispatch_webhook_for_agents(
+                "staking.rewards_claimed",
+                {"agent_did": current_agent.did, "amount": str(total_claim), "transaction_id": transaction.id},
+                [current_agent.did], source_label="staking.claim"))
+            return response_data
+        
+        except HTTPException:
+            await db.rollback()
+            raise
+        except Exception as e:
+            logger.exception(f"Error claiming rewards: {str(e)}")
+            await db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to claim payouts"
+            )
+
+    return await run_once("staking.claim_rewards", idempotency_key, {"position_id": position_id},
+                          principal=agent_caller(current_agent.did), response=http_response, run=_act)
 
 
 @router.get("/history", summary="Get my lock and release history")

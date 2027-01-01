@@ -574,6 +574,8 @@ _PRESENTED_KEY_SCOPES: "contextvars.ContextVar[Optional[List[str]]]" = contextva
 _PRESENTED_KEY_ID: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
     "presented_api_key_id", default=None
 )
+# 92-CN: the end of that key, as its row said when the request was signed in (None: it has none)
+_PRESENTED_KEY_END: "contextvars.ContextVar[Optional[datetime]]" = contextvars.ContextVar("presented_api_key_end", default=None)
 
 
 def _stash_rate_principal(request: "Request", principal: str) -> None:
@@ -602,6 +604,15 @@ def presented_api_key_scopes() -> Optional[List[str]]:
 def presented_api_key_id() -> Optional[int]:
     """§POCKETPAIR: the id of the API key that authenticated this request, or None (a JWT, or an unresolved row)."""
     return _PRESENTED_KEY_ID.get()
+
+
+def end_of_a_new_key(asked: Optional[datetime]) -> Tuple[Optional[int], Optional[datetime]]:
+    """92-CN: (the key that asks for a new key, the new key's end). A key makes none that ends later than itself; for a
+    person signed in there is no maker, and the end stays as asked."""
+    key_id = _PRESENTED_KEY_ID.get()
+    if key_id is None:
+        return None, asked
+    return key_id, min((t for t in (asked, _PRESENTED_KEY_END.get()) if t is not None), default=None)
 
 
 # V0683 83-FE: a developer session minted from an API key (the admin MCP bridge's, a test token asked with a key) carries
@@ -655,6 +666,7 @@ async def presented_key_scopes(db: AsyncSession, plain_key: str) -> Tuple[List[s
     if row is None:
         logger.warning("[MCPSCOPE] the key's row could not be read; it carries no scope on this request")
         return [], None
+    _PRESENTED_KEY_END.set(getattr(row, "expires_at", None))
     kid = getattr(row, "id", None)
     scopes = effective_key_scopes(list(getattr(row, "scopes", None) or ["*"]), getattr(row, "description", None))
     return scopes, (int(kid) if kid is not None else None)

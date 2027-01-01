@@ -16,6 +16,7 @@ vi.mock('@/services/uiMode', () => ({ rememberUiMode: (...a: unknown[]) => h.mod
 vi.mock('@/services/agentCredentialsStore', () => ({ agentCredentialsStore: { isSealedLocked: () => false } }))
 
 import WaitingList from './WaitingList.vue'
+import { doorOf } from '@/services/waiting/doors'
 
 const NOW = '2026-12-28T12:00:00Z'
 const row = (over: Partial<WaitingRow> = {}): WaitingRow => ({
@@ -244,3 +245,49 @@ describe('91-PD: payments a service collects', () => {
   })
 })
 
+
+describe('92-M4: a proposal of the memory', () => {
+  const memory = { kind: 'rule' as const, lane: 'eu-release', role: null, replaces: true, plain: false, only_you: true, marked: false }
+  const memoryRow = (over: Partial<WaitingRow> = {}) => row({ id: 'memory:me_9', kind: 'memory', group: 'now', title: 'Reply within two days', link: null,
+    amount: null, currency: null, until: null, says: null, memory, opens: { page: 'memory', id: 'me_9', act_as: null, org_id: null, ref: null }, ...over })
+
+  it('says which kind, which lane, who wants it, and that only you can answer', () => {
+    seed([memoryRow()])
+    const t = show().text()
+    for (const part of ['Memory', 'Rule in eu-release', 'Scout wants to change it', 'Reply within two days']) expect(t).toContain(part)
+    expect(show().find('[data-testid="wl-only-you"]').text()).toBe('Only you')
+  })
+
+  it('has no tag where a named agent may answer, and says "proposes it" for something new', () => {
+    seed([memoryRow({ memory: { ...memory, replaces: false, only_you: false } })])
+    const w = show()
+    expect(w.find('[data-testid="wl-only-you"]').exists()).toBe(false)
+    expect(w.text()).toContain('Scout proposes it')
+  })
+
+  it('says a row holds a stranger\'s words where the list gives no title for them', () => {
+    seed([memoryRow({ title: '', memory: { ...memory, marked: true } })])
+    expect(show().find('.wl-title').text()).toContain('Holds a stranger\'s words')
+  })
+
+  it('opens the proposal itself, on the phone as a page of the full console', async () => {
+    seed([memoryRow()])
+    const w = show()
+    await w.find('[data-testid="wl-open-memory:me_9"]').trigger('click')
+    await flushPromises()
+    expect(h.push).toHaveBeenCalledWith({ name: 'memory-proposal', params: { id: 'me_9' } })
+    expect(doorOf(memoryRow(), true)).toEqual({ to: { name: 'memory-proposal', params: { id: 'me_9' } }, console: true })
+  })
+})
+
+describe('the group of votes and questions says what stands in it', () => {
+  const title = (kinds: string[]) => {
+    seed(kinds.map((kind, i) => row({ id: `v${i}`, kind: kind as WaitingRow['kind'], group: 'votes' })))
+    return show().find('[data-testid="wl-group-votes"] h2, [data-testid="wl-group-votes"] h3').text()
+  }
+  it('votes, questions, or both', () => {
+    expect(title(['vote', 'code_vote'])).toMatch(/^Votes( \d+)?$/)
+    expect(title(['question'])).toMatch(/^Questions( \d+)?$/)
+    expect(title(['question', 'vote'])).toMatch(/^Votes and questions( \d+)?$/)
+  })
+})

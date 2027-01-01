@@ -597,6 +597,8 @@ import { jurisdictionAdminService, type PublicAuthorization } from '@/services/a
 import { tegApi } from '@/services/api/teg'
 import { useAuthStore } from '@/stores/auth'
 import { useUIStore } from '@/stores/ui'
+import { useI18n } from '@/composables/useI18n'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 import { useFrames } from '@/composables/useFrames'
 import { esSocketUrl } from '@/config/frames'
 // §POCKETBRIDGE4 WS-P — shared watchlist/alert brain (synced prefs, mig 0152)
@@ -604,6 +606,7 @@ import { useWatchAlerts } from '@/composables/useWatchAlerts'
 
 const authStore = useAuthStore()
 const uiStore = useUIStore()
+const { t: tr } = useI18n()
 const route = useRoute()
 
 const TFS = ['1m', '15m', '1h', '1d'] as const
@@ -1041,30 +1044,37 @@ function maybeConfirmPlace() {
   }
 }
 
+/** a failure of an act that moves units: where there was no answer, it says so instead of "failed" */
+function sayFailed(e: any, title: string) {
+  const notKnown = keptFailureText(e, tr)
+  uiStore.showError(notKnown ? tr('keptKey.title', 'Outcome not known') : title, notKnown ?? (e?.response?.data?.detail || e?.message))
+}
+
 async function doPlace() {
   if (!sel.value || placing.value) return
   confirm.show = false
   placing.value = true
   try {
-    const res = await exchangeService.placeOrder({
+    const order = {
       listing: sel.value.symbol,
       side: form.side,
       order_type: form.type,
       qty: form.qty,
       price: form.type === 'limit' ? (priceText.value || undefined) : undefined,
-      client_order_id: `desk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       // §T78 — only send non-default modifiers (keep the wire minimal; GTC + post_only:false = legacy).
       tif: form.tif !== 'gtc' ? form.tif : undefined,
       post_only: form.postOnly ? true : undefined,
       // §#86 stop / stop-limit: arms an order that rests until `last` crosses the trigger.
       stop_price: form.stop && stopText.value ? stopText.value : undefined,
-    })
+    }
+    // 92-UK: the order's own id comes from the press's key, so the press after a lost answer is the same order
+    const res = await keptSend('exchange.order', JSON.stringify([actingDid.value, order]), k => exchangeService.placeOrder({ ...order, client_order_id: `desk-${k}` }, k))
     const fills = res.fills?.length ? ` · ${res.fills.length} fill(s)` : ''
     uiStore.showSuccess(`Order ${res.status}${fills}`)
     form.qty = 0
     await Promise.all([refreshMarket(), refreshMine(), refreshListings()])
   } catch (e: any) {
-    uiStore.showError('Order rejected', e?.response?.data?.detail || e?.message)
+    sayFailed(e, 'Order rejected')
   } finally {
     placing.value = false
   }
@@ -1090,12 +1100,13 @@ async function doIpoBuy() {
   if (!sel.value || !canIpo.value || ipoBusy.value) return
   ipoBusy.value = true
   try {
-    const r = await exchangeService.ipoBuy(sel.value.symbol, ipoQty.value)
+    const symbol = sel.value.symbol, shares = ipoQty.value
+    const r = await keptSend('exchange.ipo', JSON.stringify([actingDid.value, symbol, shares]), k => exchangeService.ipoBuy(symbol, shares, k))
     uiStore.showSuccess(`Launch purchase ${r.status}: ${r.qty} points`)
     ipoQty.value = 0
     await Promise.all([refreshListings(), refreshMine()])
   } catch (e: any) {
-    uiStore.showError('Launch purchase failed', e?.response?.data?.detail || e?.message)
+    sayFailed(e, 'Launch purchase failed')
   } finally {
     ipoBusy.value = false
   }
@@ -1228,19 +1239,20 @@ async function doCreateListing() {
   if (listModal.busy) return
   listModal.busy = true
   try {
-    const r = await exchangeService.createListing({
+    const listing = {
       organization_id: listModal.org_id,
       symbol: listModal.symbol.trim().toUpperCase(),
       total_shares: listModal.total_shares,
       ipo_float: listModal.ipo_float,
       ipo_price: listModal.ipo_price,
       funding_agent_did: listModal.funding_agent_did,
-    })
+    }
+    const r = await keptSend('exchange.listing', JSON.stringify(listing), k => exchangeService.createListing(listing, k))
     uiStore.showSuccess(`$${r.symbol} submitted: listing goes live once the market admin approves`)
     listModal.show = false
     await refreshListings()
   } catch (e: any) {
-    uiStore.showError('Listing failed', e?.response?.data?.detail || e?.message)
+    sayFailed(e, 'Listing failed')
   } finally { listModal.busy = false }
 }
 
@@ -1248,11 +1260,12 @@ async function doDeclareDividend() {
   if (!sel.value || divModal.busy) return
   divModal.busy = true
   try {
-    const r = await exchangeService.declareDividend(sel.value.symbol, divModal.per_share)
+    const symbol = sel.value.symbol, perShare = divModal.per_share
+    const r = await keptSend('exchange.dividend', JSON.stringify([symbol, perShare]), k => exchangeService.declareDividend(symbol, perShare, k))
     uiStore.showSuccess(`Distribution declared: pot ${fmtBig(r.total_amount)} ${sel.value.currency} drains to holders via settlement`)
     divModal.show = false
   } catch (e: any) {
-    uiStore.showError('Distribution failed', e?.response?.data?.detail || e?.message)
+    sayFailed(e, 'Distribution failed')
   } finally { divModal.busy = false }
 }
 

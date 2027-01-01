@@ -540,6 +540,7 @@ import { exchangeService, type Listing, type Candle, type Portfolio, type Positi
 import { organizationService } from '@/services/api/organizationService'
 import { newIdempotencyKey } from '@/services/api/idempotencyKey'
 import { SendKey, failedSendOutcome, unknownOutcomeText } from '@/services/money/sendOutcome'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 import { usePocketLock } from '@/composables/usePocketLock'
 import type { WatchEntry, PriceAlertRule } from '@/services/api/pocketPrefs'
 import { isExpired } from '@/services/priceAlerts'
@@ -1003,11 +1004,12 @@ async function place() {
       if (!ok) { orderMsg.value = { ok: false, txt: t('pocket.stake.bioFailed', 'Biometric confirmation failed.') }; return }
     }
     if (!await ensureAgent()) { orderMsg.value = { ok: false, txt: t('pocket.send.authFailed', 'Could not authenticate as that agent.') }; return }
-    const r = await exchangeService.placeOrder({
+    const order = {
       listing: sel.value.symbol, side: sheet.value, order_type: otype.value,
       qty: qty.value, price: otype.value === 'limit' ? String(price.value) : undefined,
-      client_order_id: `pkt-${Date.now()}`,
-    })
+    }
+    // 92-UK: the order's own id comes from the press's key, so the press after a lost answer is the same order
+    const r = await keptSend('exchange.order', JSON.stringify([actorDid.value, order]), k => exchangeService.placeOrder({ ...order, client_order_id: `pkt-${k}` }, k))
     buzz([15, 40, 15])
     const receipt = receiptFor(r, sheet.value, sel.value.symbol)
     orderMsg.value = receipt
@@ -1018,7 +1020,7 @@ async function place() {
     void refreshDetail(); void loadMyOrders(); void loadPortfolio()
   } catch (e: any) {
     buzz([60])
-    orderMsg.value = { ok: false, txt: e?.response?.data?.detail || e?.message || t('pocket.trade.orderRejected', 'Order rejected') }
+    orderMsg.value = { ok: false, txt: keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('pocket.trade.orderRejected', 'Order rejected')) }
   } finally { placing.value = false; verifying.value = false }
 }
 
@@ -1046,10 +1048,11 @@ async function placePassport() {
       ppMsg.value = { ok: false, txt: t('pocket.stake.bioFailed', 'Biometric confirmation failed.') }; return
     }
     if (!await ensureAgent()) { ppMsg.value = { ok: false, txt: t('pocket.send.authFailed', 'Could not authenticate as that agent.') }; return }
-    const r = await exchangeService.passportOrder({
+    const order = {
       venue_registry: pp.value.venue.venue, listing: pp.value.listing.symbol,
-      qty: ppQty.value, price: String(ppPrice.value), side: 'buy', fx_buffer_pct: ppBuffer,
-    })
+      qty: ppQty.value, price: String(ppPrice.value), side: 'buy' as const, fx_buffer_pct: ppBuffer,
+    }
+    const r = await keptSend('exchange.passport', JSON.stringify([actorDid.value, order]), k => exchangeService.passportOrder(order, k))
     buzz([15, 40, 15])
     ppMsg.value = { ok: true, txt: tp('pocket.trade.ppAcceptedMsg',
       'Accepted on {venue} — status {status}; sent {amount} over FX. Passport fills take minutes to hours — check back or track on desktop.',
@@ -1057,7 +1060,7 @@ async function placePassport() {
         status: r.status || t('pocket.trade.ppFunding', 'funding'),
         amount: r.sent_amount ? fmt(r.sent_amount) + ' ' + (r.sent_currency || '') : t('pocket.trade.ppFunds', 'funds') }) }
   } catch (e: any) {
-    ppMsg.value = { ok: false, txt: e?.response?.data?.detail || e?.message || t('pocket.trade.ppRefused', 'Passport order refused') }
+    ppMsg.value = { ok: false, txt: keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('pocket.trade.ppRefused', 'Passport order refused')) }
   } finally { ppBusy.value = false }
 }
 
@@ -1139,6 +1142,8 @@ async function loadTreasury() {
       .catch(() => { deskQty.value = { ...deskQty.value, [t.symbol]: null } })
   }
 }
+// a buyback with no price typed asks at the last price: the press after a lost answer asks at the same one
+const buybackAt = new Map<string, string>()
 async function firmAct(kind: 'buyback' | 'sell') {
   if (!orgId.value || !ownSymbol.value || firmBusy.value) return
   firmBusy.value = true; firmMsg.value = null
@@ -1146,16 +1151,23 @@ async function firmAct(kind: 'buyback' | 'sell') {
     if (lock.enabled.value && !(await lock.verify().catch(() => false))) {
       firmMsg.value = { ok: false, txt: t('pocket.stake.bioFailed', 'Biometric confirmation failed.') }; return
     }
+    const org = orgId.value, sym = ownSymbol.value, shares = fQty.value, typed = String(fPrice.value || '')
+    const act = JSON.stringify([org, sym, shares, typed])
+    const at = buybackAt.get(act) ?? String(typed || sel?.value?.stats?.last || '0')
+    if (kind === 'buyback') buybackAt.set(act, at)
     const r = kind === 'buyback'
-      ? await exchangeService.treasuryBuyback(orgId.value, ownSymbol.value, fQty.value, String(fPrice.value || sel?.value?.stats?.last || '0'))
-      : await exchangeService.treasurySell(orgId.value, ownSymbol.value, fQty.value, fPrice.value ? 'limit' : 'market', fPrice.value || undefined)
+      ? await keptSend('exchange.buyback', act, k => exchangeService.treasuryBuyback(org, sym, shares, at, k))
+      : await keptSend('exchange.sell', act, k => exchangeService.treasurySell(org, sym, shares, typed ? 'limit' : 'market', typed || undefined, undefined, k))
+    if (kind === 'buyback') buybackAt.delete(act)
     buzz([15, 40, 15])
     firmMsg.value = { ok: true, txt: tp('pocket.trade.firmActOk', '{action} {status}', {
       action: kind === 'buyback' ? t('pocket.trade.buyback', 'Treasury buy') : t('pocket.trade.treasurySell', 'Treasury sell'),
       status: r.order_status || r.status || t('pocket.trade.acceptedWord', 'accepted') }) }
     void loadTreasury()
   } catch (e: any) {
-    firmMsg.value = { ok: false, txt: e?.response?.data?.detail || tp('pocket.trade.firmActRejected', '{action} rejected (org-admin only)', { action: kind }) }
+    const notKnown = keptFailureText(e, t)
+    if (!notKnown) buybackAt.clear()
+    firmMsg.value = { ok: false, txt: notKnown ?? (e?.response?.data?.detail || tp('pocket.trade.firmActRejected', '{action} rejected (org-admin only)', { action: kind })) }
   } finally { firmBusy.value = false }
 }
 // Pool 2 door: fund an ORG AGENT from the org account (admin; the rail

@@ -28,14 +28,16 @@ ROOM_TOOLS = frozenset("theprotocol_" + name for name in (
     "getMyMcpAuditLog getAdminMcpAuditLogByActor getAdminAuditLogs "
     "listChatPins searchChat getChatRoom listMyOrgRooms "
     # 91-BD: an order's questions and answers can be taken back by who wrote them, and the order's reads answer with them
-    "guildGetOrder guildQuestion getGuildNetworkOrder").split())
+    "guildGetOrder guildQuestion getGuildNetworkOrder "
+    # V0692 92-M2: an entry of a memory can be erased, so no copy of it may stay in the record of calls
+    "startMemory readMemory searchMemory writeMemory confirmMemory").split())
 # (a delivery of chat.message.received carries the whole line, and a receiver's answer can repeat it; the last three answer
 # with other rows' details, which can be rows from before the rule)
 
 MARK_KEY, MARK_VALUE = "words", "removed"   # what a row's details say once the rule has been applied
 
 ADMIN_REQUEST = "theprotocol_adminRequest"   # any route: its row counts when the path is one that answers with lines
-_ROOM_PATH = re.compile(r"chat|support/review|webhook|notification|audit-log", re.IGNORECASE)
+_ROOM_PATH = re.compile(r"chat|support/review|webhook|notification|audit-log|memory", re.IGNORECASE)
 
 _UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
 _DID = r"did:[a-z0-9]+:[A-Za-z0-9_.:%-]{1,200}"

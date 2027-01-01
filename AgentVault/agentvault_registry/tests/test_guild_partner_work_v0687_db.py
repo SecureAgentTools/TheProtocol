@@ -460,7 +460,7 @@ async def test_collateral_stays_inside_one_network(guild_world):
     oid = await g.post(w)
     assert "carries none" in (await g.bid(w, oid, status=403, stake_held=5))["detail"]
     said = await g.there(w, "POST", "/api/v1/federation/guild/stake", {"order_id": oid, "bidder_did": WORKER, "action": "slash"}, status=403)
-    assert "and the routes of Guild work, not POST /api/v1/federation/guild/stake" in said["detail"], "the treaty's acts are open, and this route is none of theirs"
+    assert "and the routes of Guild work, A2A payments, not POST /api/v1/federation/guild/stake" in said["detail"], "the treaty's acts are open, and this route is none of theirs"
 
 
 async def test_an_agent_bids_once_on_an_order(guild_world):

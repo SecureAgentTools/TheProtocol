@@ -18,9 +18,14 @@ from sqlalchemy import Column, String, DateTime, Text, Boolean
 from sqlalchemy.orm import declarative_base  # §DEPS: its home since SQLAlchemy 1.4; the ext.declarative alias is deprecated
 
 from ..database.models import Base
+from ..database.row_locks import locking, read_again
 from ..core.structured_logging import get_logger
 
 logger = get_logger(__name__)
+
+# V0692 92-CN, after the independent read: a record that names a booking, or answers a part of what was asked, is a fact.
+# It does not end: with the ordinary time to live, a repeat a day later would book the whole again.
+KEPT = datetime(9999, 12, 31)
 
 
 class IdempotencyRecord(Base):
@@ -163,19 +168,61 @@ class IdempotencyService:
         return None  # New operation
     
     @staticmethod
+    def record(db: Session, idempotency_key: str, lock: bool = False) -> Optional[IdempotencyRecord]:
+        """The key's record as the database has it now, with `lock` held until the transaction ends."""
+        query = db.query(IdempotencyRecord).filter(IdempotencyRecord.idempotency_key == idempotency_key)
+        return (locking(db, query) if lock else read_again(db, query)).first()
+
+    @staticmethod
+    def note_booking(db: Session, idempotency_key: str, transaction_id: str) -> None:
+        """V0692 92-CN point 13: in the booking's OWN transaction (no commit here), the pending record learns which row
+        answers it, so the same key finds a booking whose answer was lost. A key that has been answered meanwhile takes
+        no booking: the refusal rolls the booking back."""
+        from ..core.error_handling import TEGException, ErrorCode
+        record = IdempotencyService.record(db, idempotency_key, lock=True)
+        if record is None:
+            return
+        if record.status != "pending":
+            raise TEGException(
+                status_code=409,
+                error_code=ErrorCode.IDEM_DUPLICATE_REQUEST,
+                message="This Idempotency-Key has been answered; nothing is booked under it",
+                metadata={"idempotency_key": idempotency_key},
+            )
+        booked = json.loads(record.response_data or "{}").get("booked", [])
+        record.response_data = json.dumps({"booked": booked + [transaction_id]})
+        record.expires_at = KEPT
+
+    @staticmethod
+    def booked(db: Session, idempotency_key: str) -> list:
+        """The transaction ids a still pending record was told of."""
+        record = IdempotencyService.record(db, idempotency_key)
+        if record is None or record.status != "pending" or not record.response_data:
+            return []
+        return json.loads(record.response_data).get("booked", [])
+
+    @staticmethod
     def mark_completed(
         db: Session,
         idempotency_key: str,
-        response_data: Dict[str, Any]
+        response_data: Dict[str, Any],
+        commit: bool = True,
+        keep: bool = False
     ):
-        """Mark an idempotent operation as completed"""
+        """Mark an idempotent operation as completed. commit=False: the caller's own commit writes it, with what it stands for.
+        keep=True: the answer is a part of what was asked and never ends."""
         record = db.query(IdempotencyRecord).filter(
             IdempotencyRecord.idempotency_key == idempotency_key
         ).first()
         
         if record:
             record.mark_completed(response_data)
-            db.commit()
+            if keep:
+                record.expires_at = KEPT
+            elif record.expires_at is not None and record.expires_at >= KEPT:
+                record.expires_at = datetime.utcnow() + timedelta(hours=IdempotencyService.DEFAULT_TTL_HOURS)
+            if commit:
+                db.commit()
             
             logger.info(f"Marked idempotent operation as completed key={idempotency_key}")
     
@@ -185,12 +232,14 @@ class IdempotencyService:
         idempotency_key: str,
         error_data: Dict[str, Any]
     ):
-        """Mark an idempotent operation as failed"""
-        record = db.query(IdempotencyRecord).filter(
-            IdempotencyRecord.idempotency_key == idempotency_key
-        ).first()
-        
-        if record:
+        """Mark an idempotent operation as failed. A completed record stays as it is: what it answers was committed
+        (92-UK2). So does a record that names a booking (92-CN): the booking is made, whatever failed afterwards."""
+        record = IdempotencyService.record(db, idempotency_key, lock=True)
+        names_booking = (record is not None and record.status == "pending"
+                         and "booked" in json.loads(record.response_data or "{}"))
+        if names_booking:
+            db.rollback()
+        elif record and record.status != "completed":
             record.mark_failed(error_data)
             db.commit()
             

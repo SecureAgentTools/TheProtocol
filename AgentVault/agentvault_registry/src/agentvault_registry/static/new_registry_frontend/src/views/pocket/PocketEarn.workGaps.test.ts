@@ -54,7 +54,7 @@ describe('Pocket work: the four gaps (77-W5)', () => {
     fresh({ board: vi.fn().mockResolvedValue({ orders: [LOCAL], total: 1 }),
             networkBoard: vi.fn().mockResolvedValue({ orders: [PEER], total: 1, peers_polled: 1 }) })
     const w = mount(PocketEarn, STUBS); await flushPromises()
-    expect(h.guild.board).toHaveBeenCalledWith('open')
+    expect(h.guild.board).toHaveBeenCalledWith('open', 50, undefined, {}, undefined)
     const cards = w.findAll('[data-testid="pe-find-order"]')
     expect(cards.map(c => c.attributes('data-local'))).toEqual(['1', '0'])
     expect(cards[0].text()).toContain('This registry')

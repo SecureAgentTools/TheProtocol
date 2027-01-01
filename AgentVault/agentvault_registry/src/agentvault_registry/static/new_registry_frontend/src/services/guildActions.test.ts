@@ -63,3 +63,15 @@ describe('actionsFor — the whole gating table', () => {
     expect(actionsFor(order('settled'), WORKER).note).toContain('paid')
   })
 })
+
+describe('a disputed order', () => {
+  it('never tells a side there is nothing to do: a proposal may wait for them', () => {
+    for (const me of [POSTER, WORKER]) {
+      const r = actionsFor(order('disputed'), me)
+      expect(r.actions).toEqual([])
+      expect(r.noteKey).toBe('disputed')
+      expect(r.note).toContain('both sides agree')
+      expect(r.note).not.toContain('needs nothing')
+    }
+  })
+})

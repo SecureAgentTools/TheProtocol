@@ -11,6 +11,8 @@
           <!-- eslint-disable-next-line vue/no-v-html -- sanitized: safeMessage (DOMPurify, emphasis tags only) -->
           <p class="ca-modal-message" v-html="safeMessage"></p>
 
+          <slot />
+
           <p v-if="warning" class="ca-banner ca-banner--warn">
             <strong>{{ warningTitle }}</strong> {{ warning }}
           </p>

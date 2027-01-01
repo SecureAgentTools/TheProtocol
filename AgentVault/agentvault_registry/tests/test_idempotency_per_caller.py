@@ -487,7 +487,7 @@ def test_every_keyed_call_in_the_registry_names_its_caller():
     TypeError on its path, and this finds the ones no test reaches)."""
     root = pathlib.Path(cache.__file__).resolve().parents[2]   # .../agentvault_registry
     need = {"idempotency_lookup": "principal", "idempotency_store": "principal", "begin_attempt": "principal",
-            "stored_answer": "callers"}
+            "stored_answer": "callers", "run_once": "principal"}
     missing, seen = [], 0
     for f in root.rglob("*.py"):
         tree = ast.parse(f.read_text())
@@ -495,7 +495,7 @@ def test_every_keyed_call_in_the_registry_names_its_caller():
             if not isinstance(n, ast.Call):
                 continue
             name = n.func.attr if isinstance(n.func, ast.Attribute) else getattr(n.func, "id", None)
-            if name in need:
+            if name in need and not (name == "run_once" and len(n.args) < 3):   # two other programs have a run_once of their own
                 seen += 1
                 if need[name] not in {k.arg for k in n.keywords}:
                     missing.append(f"{f.relative_to(root)}:{n.lineno} {name}")

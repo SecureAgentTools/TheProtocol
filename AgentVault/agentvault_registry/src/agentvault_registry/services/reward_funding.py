@@ -196,3 +196,34 @@ async def fund_reward_via_waterfall(
         target_agent_did, reason, len(legs), emitted, synced,
         f" shortfall={result['shortfall']}" if status != "completed" else "")
     return result
+
+
+async def pay_complainant(db: AsyncSession, settlement: Any, amount: Any) -> Dict[str, Any]:
+    """V0692 92-CN (orders_v0692/MENDS_92CN_20261231, point 4): the payment of a settlement between registries to its
+    complainant, for the home's confirmation and for the reconciliation's lost callback alike: one key and reference
+    (``dispute-<id>-comp``), one body. A key is forgotten after a day, so the ledger's rows are asked first, under that
+    reference and under the one an earlier release's reconciliation used (``ddr-comp-<settlement>``): what they show is
+    not paid again. Raises when the rows cannot be read or the payment fails; the answer is
+    fund_reward_via_waterfall's, "status" completed or exhausted."""
+    from . import escrow, ruling_amount
+    ref = f"dispute-{settlement.dispute_id}-comp"
+    amount = ruling_amount.exact(amount)
+    found = await escrow.rows_under(db, [ref, f"ddr-comp-{settlement.id}"])
+    rows = [row for got in found.values() for row in got]
+    if rows:
+        paid = sum((Decimal(str(row["amount"])) for row in rows), Decimal(0))
+        legs = [{"transaction_id": row.get("transaction_id"), "source_did": row.get("sender"),
+                 "source": str(row.get("attached_message") or "").partition("|via:")[2] or "?",
+                 "amount": str(row["amount"])} for row in rows]
+        # the history lines an answer that was lost did not write; each leg's line is written once (its transaction id)
+        await _emit_leg_events(settlement.complainant_did, "dispute_compensation", legs)
+        logger.info("[RewardFunding] the ledger shows %s paid for %s already: nothing is sent", paid, ref)
+        return {"status": "completed" if paid >= amount else "exhausted", "funded_amount": ruling_amount.words(paid),
+                "shortfall": ruling_amount.words(max(amount - paid, Decimal(0))), "legs": legs,
+                "first_transaction_id": legs[0]["transaction_id"], "raw": {}}
+    common = {"target_agent_did": settlement.complainant_did, "reason": "dispute_compensation",
+              "reference_id": ref, "idempotency_key": ref}
+    if ruling_amount.has_part(amount):
+        return await fund_reward_via_waterfall(db, amount=ruling_amount.words(amount), **common)
+    # a whole amount in the words it has always had: the key compares the body (tests/test_money_leg_decimal_precision)
+    return await fund_reward_via_waterfall(db, amount=str(float(amount)), **common)

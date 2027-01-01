@@ -100,7 +100,7 @@ def wires(monkeypatch):
         async def get(self, url, headers=None, timeout=None):
             calls["teg"].append(("balance", url))
             return types.SimpleNamespace(status_code=200, text="",
-                                         json=lambda: {"balance": "1000000", "treasury_did": "did:theprotocol:t"})
+                                         json=lambda: {"balance": calls.get("balance", "1000000"), "treasury_did": "did:theprotocol:t"})
 
         async def post(self, url, json=None, headers=None, timeout=None):
             calls["teg"].append((url.rsplit("/", 1)[-1], dict(json or {})))
@@ -112,7 +112,10 @@ def wires(monkeypatch):
         async def emit(self, *, event_type, **k):
             calls["emitter_calls"].append(event_type)
 
+    async def no_row(*a, **k):                       # the ledger holds no send under this correlation id
+        return "none", {}
     monkeypatch.setattr(ti.httpx, "AsyncClient", _Teg)
+    monkeypatch.setattr(ti, "ledger_move_outcome", no_row)
     monkeypatch.setattr(ti, "fund_origin_allowed", lambda *a, **k: True)
     monkeypatch.setattr(event_emitter, "get_event_emitter", lambda: _Emitter())
     monkeypatch.setattr(gate, "get_event_emitter", lambda: _Emitter())
@@ -174,3 +177,33 @@ def test_control_a_fund_to_a_peer_in_good_standing_moves(wires):
     ((_ep, body),) = _sent(wires)
     assert body["target_url"] == LISBON.base_url and body["correlation_id"] == "purchase-1"
     assert wires["emitter_calls"] == ["CrossTEGTreasuryFunded"]
+
+
+# -- 92-UK2: a send the ledger already holds is the ledger's to answer -------------------------------------------------
+
+def _says(monkeypatch, status):
+    """The ledger's answer about the correlation id: no row (None), or a row in this status."""
+    async def outcome(transaction_id, sender, receiver, amount, fee, *, close):
+        assert close is False and receiver.startswith("cross-teg:crossteg-fund-cache:")
+        return ("none", {}) if status is None else ("other_move", {"status": status})
+    monkeypatch.setattr(ti, "ledger_move_outcome", outcome)
+
+
+@pytest.mark.parametrize("status", ["completed", "pending", "failed"])
+def test_a_send_the_ledger_holds_is_not_checked_again(wires, monkeypatch, status):
+    """The first press sent and its answer was lost: the treasury reads short by exactly that send, and the partner may be held by now."""
+    _says(monkeypatch, status)
+    wires["balance"] = "0"
+    answer = _fund(_Db([("Lisbon", OWN, "cloud_operator", "quarantined")]))
+    assert answer.status_code == 200, answer.text
+    assert _sent(wires), wires["teg"]
+
+
+@pytest.mark.parametrize("status", [None, "reversed"])
+def test_a_send_that_debits_is_checked_like_a_new_one(wires, monkeypatch, status):
+    _says(monkeypatch, status)
+    wires["balance"] = "0"
+    short = _fund(_Db())
+    assert short.status_code == 409 and "Treasury short" in short.text, short.text
+    assert _fund(_Db([("Lisbon", OWN, "cloud_operator", "quarantined")])).status_code == 403
+    assert not _sent(wires), wires["teg"]

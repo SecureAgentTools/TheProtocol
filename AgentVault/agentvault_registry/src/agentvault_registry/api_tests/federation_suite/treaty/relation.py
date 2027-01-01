@@ -33,6 +33,12 @@ def root_of(card: Optional[Dict[str, Any]]) -> str:
     return _norm(licence_of(card).get("network"))
 
 
+def under_a_test_root(card: Optional[Dict[str, Any]], test_roots: List[str]) -> bool:
+    """Whether this one card names a test root: what can still be asked about a pair while the other side is off."""
+    root = root_of(card)
+    return bool(root) and root in {_norm(r) for r in test_roots if _norm(r)}
+
+
 def relation(card_a: Optional[Dict[str, Any]], card_b: Optional[Dict[str, Any]]) -> Tuple[str, str]:
     """(relation, the sentence that says what was read)."""
     ra, rb = root_of(card_a), root_of(card_b)

@@ -770,6 +770,10 @@ async def _finish_cycle(rig, n: Dict[str, Any], fid: str, host_name: str, home: 
     if not peer_member:
         body["choice"] = "for"                  # a registry without members: its operator's choice is the ballot
     st_c, cast = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=pa, body=body)
+    if st_c == 422 and isinstance(cast, dict) and cast.get("error") == "choice_required":
+        # V0692: a registry that counts by members and has none: its operator's choice is the ballot
+        peer_member, body["choice"] = False, "for"
+        st_c, cast = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=pa, body=body)
     err = cast.get("error") if isinstance(cast, dict) else None
     f["peer_cast"] = (st_c, err or (cast.get("choice") if isinstance(cast, dict) else _detail(cast)[:120]))
     if st_c == 409 and err == "local_vote_open":
@@ -786,6 +790,9 @@ async def _finish_cycle(rig, n: Dict[str, Any], fid: str, host_name: str, home: 
     if not home_member:
         home_body["choice"] = "for"             # a home without members: its operator's choice is its ballot
     st_h, own = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=ha, body=home_body)
+    if st_h == 422 and isinstance(own, dict) and own.get("error") == "choice_required":
+        home_member, home_body["choice"] = False, "for"
+        st_h, own = await _rest(rig, "POST", "/api/v1/admin/federation/ballots", label=ha, body=home_body)
     herr = own.get("error") if isinstance(own, dict) else None
     f["home_cast"] = (st_h, (herr or own.get("choice")) if isinstance(own, dict) else _detail(own)[:120])
     if home_member and st_h == 409 and herr in ("members_must_vote", "local_vote_open"):

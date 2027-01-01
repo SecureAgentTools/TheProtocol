@@ -379,6 +379,13 @@ def test_a_claim_that_is_not_kept_is_read_as_idempotency_lookup_reads_it(redis):
     assert e.value.status_code == 422 and "in 37 s" in e.value.detail
 
 
+def test_an_answer_the_older_path_stored_is_replayed_by_a_kept_attempt(redis):
+    """A route that moved from idempotency_store to a kept attempt answers a retry across the roll from the older record."""
+    _run(cache.idempotency_store(SCOPE, "k1", BODY, {"status": "completed", "n": 1}, principal=CALLER))
+    work = _Work(answer={"status": "completed", "n": 2})
+    assert _kept(work) == ("replay", {"status": "completed", "n": 1}) and work.runs == 0
+
+
 def test_an_older_images_record_of_the_key_is_not_matching_and_nothing_runs(redis):
     """D6-777: a record an older image kept under the scope and key alone names no caller: it is neither replayed nor
     run past, for its caller or anyone else, and the claim this request took goes back."""

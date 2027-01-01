@@ -1570,6 +1570,8 @@ class RequestBodies:
                                                         "text": "API tester probe question"},
             "/federation/guild/orders/{oid}/question/withdraw": {"asker_did": "did:theprotocol:apitest-none",
                                                                  "home_registry_url": "https://not-a-peer.example", "question_id": 1},
+            "/federation/guild/orders/{oid}/words/withdraw": {"agent_did": "did:theprotocol:apitest-none",
+                                                              "home_registry_url": "https://not-a-peer.example"},
             "/federation/guild/orders/{oid}/submit": {"worker_did": "did:theprotocol:apitest-none"},
             "/federation/guild/orders/{oid}/changes/stays": {"worker_did": "did:theprotocol:apitest-none"},
             "/federation/guild/orders/{oid}/give-back": {"worker_did": "did:theprotocol:apitest-none"},

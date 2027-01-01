@@ -32,8 +32,9 @@ from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Agent, Stake, StakeTransaction
-from ..teg_client import get_teg_client, TEGClientError
+from ..teg_client import get_teg_client, TEGBalanceError, TEGClientError, TEGNumberUsedError
 from ..event_emitter import get_event_emitter
+from .units_number import move_number
 
 logger = logging.getLogger(__name__)
 
@@ -192,6 +193,7 @@ class ForceUnstakeService:
         else:
             key = f"force-unstake-{uuid.uuid4().hex}"
         step_ref = slash_ref or (f"slash-{enforcement_action_id}" if enforcement_action_id else str(action_ref))
+        await self._hold_agent(db, agent_did)
         made = await slash_steps.read(db, key, lock=True, slash_ref=step_ref, agent_did=agent_did, source="stake")
         if made is slash_steps.UNREADABLE:
             raise TegUnlockError("The record of this slash's release could not be read. Nothing was released.")
@@ -211,8 +213,10 @@ class ForceUnstakeService:
         )
 
         # ── STEP 1: Load agent ────────────────────────────────────────
+        # 92-UK2: held until the release is written, as the staking routes hold it: the agent's row first, then its positions
         result = await db.execute(
             select(Agent).where(Agent.did == agent_did)
+            .with_for_update(key_share=True).execution_options(populate_existing=True)
         )
         agent = result.scalar_one_or_none()
         if not agent:
@@ -221,14 +225,15 @@ class ForceUnstakeService:
         # ── STEP 2: Calculate gross amount needed ─────────────────────
         # required_amount / 0.9 = gross needed (10% penalty means 90% reaches liquid)
         gross_needed = int(Decimal(str(required_amount)) / (1 - FORCE_UNSTAKE_PENALTY_RATE))
-        # V0658 (k): never more than the TEG holds locked for the agent (the registry's positions are its own record)
+        # The TEG is read first: a slash that cannot read it releases nothing (V0658 (k)). The bound of what it holds locked
+        # is applied where it refuses (_release_position): taken here, it would make a step that runs again ask smaller
+        # amounts than the first run released, and leave positions unrecorded
         try:
             _teg_liquid, teg_locked = await self.teg_client.get_balances_admin(agent_did)
         except TEGClientError as e:
             raise TegUnlockError(
                 f"TEG locked balance unreadable: {e}. Nothing was released, transaction rolled back."
             )
-        gross_needed = min(gross_needed, int(teg_locked))
         keep = Decimal(str(getattr(gate, "keep", 0) or 0)) if gate is not None else Decimal(0)
         if keep > 0 and Decimal(str(_teg_liquid)) < keep:
             # V0683 83-FE: other holds of stated amounts keep `keep` in the liquid balance. Releasing locks moves their
@@ -269,11 +274,6 @@ class ForceUnstakeService:
             raise NoActiveStakeError(
                 f"Agent {agent_did} has no active lock positions to unlock"
             )
-        if gross_needed <= 0:
-            raise NoActiveStakeError(
-                f"Agent {agent_did} has no active lock positions to unlock: the TEG holds nothing locked for it"
-            )
-
         from .slash_order import DecisionStopped, STOPPED_WORDS, decision_holds
         if not await decision_holds(db):
             raise DecisionStopped(STOPPED_WORDS)
@@ -299,9 +299,10 @@ class ForceUnstakeService:
             penalty = int(Decimal(str(take_amount)) * FORCE_UNSTAKE_PENALTY_RATE)
             net_to_liquid = take_amount - penalty
 
-            # TEG Layer: unlock tokens
+            # TEG Layer: unlock tokens. 92-UK2: under the number of this slash step and position, so a step that runs again
+            # (a crash before the commit) releases nothing more
             try:
-                await self.teg_client.unlock_tokens(agent_did, Decimal(str(take_amount)))
+                released = await self._release_position(agent_did, take_amount, move_number("slash-release", key, position.id))
             except TEGClientError as e:
                 logger.error(
                     f"[ForceUnstake] TEG unlock failed for position {position.id}: {e}"
@@ -324,6 +325,12 @@ class ForceUnstakeService:
                 raise TegUnlockError(
                     f"TEG unlock failed: {e}. Transaction rolled back."
                 )
+            if released <= 0:
+                break      # the TEG holds nothing locked for the agent any more
+            if released != take_amount:
+                take_amount = released
+                penalty = int(Decimal(str(take_amount)) * FORCE_UNSTAKE_PENALTY_RATE)
+                net_to_liquid = take_amount - penalty
 
             # Update position in DB
             if take_amount >= pos_amount:
@@ -374,6 +381,11 @@ class ForceUnstakeService:
                 f"{'consumed' if take_amount >= pos_amount else 'partial'}"
             )
 
+        if total_unstaked <= 0:
+            raise NoActiveStakeError(
+                f"Agent {agent_did} has no active lock positions to unlock: the TEG holds nothing locked for it"
+            )
+
         # ── STEP 5: The released units are liquid on the TEG now ──────
         agent.staked_balance = Decimal(str(agent.staked_balance or 0)) - total_unstaked
         agent.liquid_balance = Decimal(str(agent.liquid_balance or 0)) + total_unstaked
@@ -412,6 +424,7 @@ class ForceUnstakeService:
                          "liquid and nothing moves to the treasury", agent_did, key, total_unstaked)
         if claimed and slash_steps.kept(db) and total_unstaked > 0:
             # held through the moves: a decision asking for this release meanwhile waits for what they moved
+            await self._hold_agent(db, agent_did)
             again = await slash_steps.read(db, key, lock=True, slash_ref=step_ref, agent_did=agent_did, source="stake")
             if isinstance(again, slash_steps.Step) and again.done:
                 return await self._made_before(db, agent_did, again, key, asked=asked_amount, action_ref=action_ref,
@@ -541,6 +554,32 @@ class ForceUnstakeService:
 
         return result
     
+    async def _hold_agent(self, db: AsyncSession, agent_did: str) -> None:
+        """92-UK2: the agent's row, held for the rest of the transaction, as the staking routes hold it. Every path takes it
+        before the step's record: the one that moves the units holds the record and writes this row afterwards."""
+        await db.execute(select(Agent.id).where(Agent.did == agent_did).with_for_update(key_share=True))
+
+    async def _release_position(self, agent_did: str, take: int, number: str) -> int:
+        """92-UK2: one position's release for one slash step, under its own number. Returns what the TEG has released under
+        that number: `take`; what an earlier run of this step released and did not record; or less, down to 0, where the
+        TEG holds less locked than asked (V0658 (k): never more than it holds)."""
+        try:
+            await self.teg_client.unlock_tokens(agent_did, Decimal(str(take)), transaction_id=number)
+            return take
+        except TEGNumberUsedError as e:
+            if e.amount is None:
+                raise
+            return int(e.amount)
+        except TEGBalanceError:
+            _liquid, locked = await self.teg_client.get_balances_admin(agent_did)
+            left = min(take, int(locked))
+            if left >= take:
+                raise           # it holds enough by now: something else refused
+            if left <= 0:
+                return 0
+            await self.teg_client.unlock_tokens(agent_did, Decimal(str(left)), transaction_id=number)
+            return left
+
     async def _keep_partial(self, db: AsyncSession, agent: Any, key: str, step_ref: str, agent_did: str,
                             unlocked: int, penalty: int, planned: int, detail: Dict[str, Any]) -> None:
         """V0683 83-FF: a release the TEG made in part (an unlock failed after others): the positions it released, the

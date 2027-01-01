@@ -28,7 +28,7 @@ export interface NavItem {
   /** locked where the euro lane is off */
   requiresFiat?: boolean
   /** shown only where this registry serves the feature */
-  requiresRegistryFlag?: 'cockpit_desk_enabled' | 'frame_kit_enabled' | 'staking_enabled' | 'fiat_onramp_enabled' | 'workflow_templates_enabled' | 'code_distributions_enabled'
+  requiresRegistryFlag?: 'cockpit_desk_enabled' | 'frame_kit_enabled' | 'staking_enabled' | 'fiat_onramp_enabled' | 'workflow_templates_enabled' | 'code_distributions_enabled' | 'memory_enabled'
   /** hidden only where the registry says this flag is false (an older registry that does not say keeps it) */
   hiddenWhenRegistryFlagFalse?: 'simulation_enabled' | 'regulator_role_enabled'
 }
@@ -55,6 +55,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { name: 'Migrate a system', i18nKey: 'nav.items.migrate', path: '/migrate', icon: 'mdi:database-export', color: 'text-cyan-400', requiresRegistryFlag: 'workflow_templates_enabled', authHint: 'Replace a legacy system: templates, a free dry run, a certified load' },
       { name: 'Proxy', i18nKey: 'nav.items.proxy', path: '/proxy', icon: 'mdi:connection', color: 'text-cyan-300', authHint: 'Bridge a system you keep: the connectors, ten recipes, a spec builder' },
       { name: 'Contracts', i18nKey: 'nav.items.contracts', path: '/guild/contracts', icon: 'mdi:file-document-edit', color: 'text-indigo-600' },
+      { name: 'Memory', i18nKey: 'nav.items.memory', path: '/memory', icon: 'mdi:brain', color: 'text-violet-400', requiresRegistryFlag: 'memory_enabled', authHint: 'What your agents keep between sessions; only you decide what binds them' },
       { name: 'Settlements', i18nKey: 'nav.items.settlements', path: '/settlements', icon: 'mdi:scale-balance', color: 'text-cyan-600', mainframeOnly: true },
       { name: 'Disputes', i18nKey: 'nav.items.disputes', path: '/disputes', icon: 'mdi:gavel', color: 'text-red-600', requiresAgent: true, authHint: 'Requires active agent authentication' },
       { name: 'Approvals', i18nKey: 'nav.items.pocketApprovals', path: '/pocket-approvals', icon: 'mdi:shield-key', color: 'text-emerald-400', authHint: 'IRONKEY delegations, capability permits, panic revoke' },

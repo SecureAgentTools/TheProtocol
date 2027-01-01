@@ -21,6 +21,8 @@ export interface ApiKey {
   scopes?: string[] | null
   /** when the key stops working; null or absent: it does not expire */
   expires_at?: string | null
+  /** the key that made this one; null or absent: made while signed in */
+  made_by_key_id?: number | null
 }
 
 /** Wire shape of GET /developers/me/teg-summary — mirrors schemas.TEGSummaryResponse.
@@ -96,8 +98,10 @@ export class DeveloperApi {
   /**
    * Delete an API key
    */
-  async deleteApiKey(keyId: string): Promise<void> {
-    await this.client.delete(`/auth/api-keys/${keyId}`)
+  async deleteApiKey(keyId: string, alsoMade = false): Promise<{ also_revoked?: number }> {
+    const url = `/auth/api-keys/${keyId}`
+    const { data } = alsoMade ? await this.client.delete(url, { params: { also_made: true } }) : await this.client.delete(url)
+    return data || {}
   }
 
   /**

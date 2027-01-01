@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # sends them again as it does the others
 SENT_BY_THE_ROUTE = ("awarded", "verified")
 KEEP_HOURS = 48
+OF_ONE_HOME = 5      # a pass takes a few notices of each home, so that the notices of one hold up no other's
 _REFUSED_FOR_NOW = (408, 425, 429)
 
 
@@ -77,12 +78,13 @@ async def pending(db: AsyncSession, oid: str, worker_did: str, kind: str) -> Opt
 
 
 async def answered(db: AsyncSession, row_id: int, status: Optional[int]) -> None:
-    """Record what the home answered (None: it could not be reached). A 2xx or a refusal ends the notice."""
+    """Record what the home answered. None: it could not be reached: the time of the try is kept and the try is not counted.
+    A 2xx or a refusal ends the notice."""
     over = status is not None and (200 <= status < 300 or (400 <= status < 500 and status not in _REFUSED_FOR_NOW))
     await db.execute(text(
-        "UPDATE guild_step_outbox SET tries = tries + 1, tried_at = now(), answer = :a, "
+        "UPDATE guild_step_outbox SET tries = tries + :n, tried_at = now(), answer = :a, "
         "done_at = CASE WHEN :over THEN now() ELSE done_at END WHERE id = :i AND done_at IS NULL"),
-        {"a": status, "over": bool(over), "i": row_id})
+        {"n": 0 if status is None else 1, "a": status, "over": bool(over), "i": row_id})
     await db.commit()
 
 
@@ -143,18 +145,26 @@ async def body_of(db: AsyncSession, row: Mapping[str, Any]) -> Optional[Dict[str
     return body
 
 
-async def send(db: AsyncSession, row: Mapping[str, Any]) -> None:
-    """Send one written notice and record the answer. Never raises."""
+async def send(db: AsyncSession, row: Mapping[str, Any]) -> bool:
+    """Send one written notice and record the answer. Never raises. True when its home gave no answer."""
+    silent = False
     try:
         body = await body_of(db, row)
         if body is None:
             await answered(db, row["id"], 410)           # nothing left to tell
-            return
+            return silent
         from ..routers import guild
-        await answered(db, row["id"], await guild._post_guild_notice(row["home"], body))
+        try:
+            status = await guild._post_guild_notice(row["home"], body)
+        except Exception:  # noqa: BLE001 (no answer: written down here, logged below with the other failures)
+            silent = True
+            await answered(db, row["id"], None)
+            raise
+        await answered(db, row["id"], status)
     except Exception as e:  # noqa: BLE001 — a notice; the reaper tries it again
         logger.warning("[STEPS] the notice of guild order %s to %s was not sent: %s: %s",
                        row.get("order_id"), row.get("home"), type(e).__name__, e)
+    return silent
 
 
 async def send_of_event(db: AsyncSession, oid: str, seq: int) -> None:
@@ -168,15 +178,27 @@ async def send_of_event(db: AsyncSession, oid: str, seq: int) -> None:
 
 
 async def resend_due(db: AsyncSession, limit: int = 20) -> int:
-    """The order reaper's pass: what has no answer is sent again, less often the longer it has none, for 48 hours. A written
-    notice is left a minute for its first send."""
+    """The order reaper's pass: what has no answer is sent again, less often the longer it has none, for 48 hours. After an answer
+    that ended nothing, tries squared minutes later; after no answer at all, half of the notice's age later, at least a minute; an
+    hour at most. A pass takes one notice of each home before a second of any, OF_ONE_HOME of one at most, and asks a home that
+    gives no answer once. A written notice is left a minute for its first send."""
     rows = (await db.execute(text(
-        "SELECT id, order_id, seq, worker_did, home, kind FROM guild_step_outbox WHERE done_at IS NULL "
+        "SELECT id, order_id, seq, worker_did, home, kind FROM ("
+        "SELECT id, order_id, seq, worker_did, home, kind, tried_at, "
+        "row_number() OVER (PARTITION BY home ORDER BY tried_at NULLS FIRST, id) AS of_home "
+        "FROM guild_step_outbox WHERE done_at IS NULL "
         "AND created_at > now() - make_interval(hours => :keep) AND created_at < now() - interval '60 seconds' "
-        "AND (tried_at IS NULL OR tried_at < now() - make_interval(mins => LEAST(tries * tries, 60))) "
-        "ORDER BY tried_at NULLS FIRST, id LIMIT :n"), {"keep": KEEP_HOURS, "n": int(limit)})).mappings().all()
+        "AND (tried_at IS NULL OR tried_at < now() - CASE WHEN answer IS NULL "
+        "THEN LEAST(GREATEST((now() - created_at) / 2, interval '1 minute'), interval '60 minutes') "
+        "ELSE make_interval(mins => LEAST(tries * tries, 60)) END)) AS due "
+        "WHERE of_home <= :each ORDER BY of_home, tried_at NULLS FIRST, id LIMIT :n"),
+        {"keep": KEEP_HOURS, "each": OF_ONE_HOME, "n": int(limit)})).mappings().all()
+    silent: set = set()
     for row in rows:
-        await send(db, row)
+        if row["home"] in silent:
+            await answered(db, row["id"], None)      # its home gave none a moment ago: not asked again in this pass
+        elif await send(db, row):
+            silent.add(row["home"])
     return len(rows)
 
 

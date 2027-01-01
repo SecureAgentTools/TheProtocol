@@ -341,7 +341,7 @@ async def _one(c: Ctx, tool: str, make: Callable[[Ctx], Awaitable[Case]]) -> Non
     judged = await ef.by_another(c.seen_rpc, c.parse, c.outcomes, full, case.args, {"access_token": c.A["agent_jwt"]},
                                  MAY_NOT, LACKS + perm, stands, tier="2", what=without(perm))
     off = _switched_off(c, full)
-    if off and not (c.outcomes.get(refusal_name(tool)) or {}).get("healthy"):
+    if off:      # V0692: a 403 of the switch passes the status check, but the permission was never asked
         why = f"{tool} is switched off on this registry, before its permission is asked: {off}"
         ef.unmeasured(c.outcomes, refusal_name(tool), "2", why)
         ef.unmeasured(c.outcomes, control, "2", why)

@@ -175,7 +175,8 @@ test('guild_post_bid_award_deliver_pay', async ({ page, context, steps, api, a11
     // V0690 90-GD: an accept asks once before anything is paid: the question names the amount, and the yes pays
     const ask = page.locator('[data-testid="gop-ask"]')
     await expect(ask, 'one question before the worker is paid').toBeVisible()
-    await expect(ask, 'the question names the amount').toContainText(String(BOUNTY))
+    // the order is worth the awarded bid since the award, not the posted amount (the run's own name holds digits: the whole phrase)
+    await expect(ask, 'the question names the awarded price').toContainText(new RegExp(`Pay ${BID}(\\.0+)? `))
     expect(await status(), 'nothing is paid before the yes').toBe('submitted')
     await page.locator('[data-testid="gop-ask-yes"]').click()
     await toast(page, 'success', /accepted: the worker is paid/i)

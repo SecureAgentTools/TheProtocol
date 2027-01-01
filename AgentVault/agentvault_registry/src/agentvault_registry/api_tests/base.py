@@ -732,6 +732,7 @@ PEER_WRITE_REFUSALS = {
     "/federation/guild/orders/{oid}/bid/withdraw": "the sweep takes back no bid: its bidder is no agent of the calling peer",
     "/federation/guild/orders/{oid}/question": "the sweep asks for no agent of the calling peer",
     "/federation/guild/orders/{oid}/question/withdraw": "the sweep takes back no question: its asker is no agent of the calling peer",
+    "/federation/guild/orders/{oid}/words/withdraw": "the sweep takes back no words: its agent wrote nothing for the calling peer",
     "/federation/guild/orders/{oid}/submit": "the sweep names no order its worker holds",
     "/federation/guild/orders/{oid}/changes/stays": "the sweep names no order its worker holds",
     "/federation/guild/orders/{oid}/give-back": "the sweep names no order its worker holds",

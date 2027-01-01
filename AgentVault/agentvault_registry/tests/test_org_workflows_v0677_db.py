@@ -694,6 +694,51 @@ async def test_wf2_a_step_whose_order_ended_is_posted_again_under_a_new_attempt_
     assert any(key[1] == f"workflow-{wid}-s1-2" for key in door.replay), sorted(k[1] for k in door.replay)
 
 
+async def test_wf2_two_presses_of_post_again_at_once_post_one_order(mk, door, monkeypatch):
+    """92-UK2: the second press has read the step before the first one wrote it, so the first runs whole inside that window."""
+    seed = await _seed(mk)
+    wid = await _make(door, mk, seed, 4, 4)
+    first = await _advance(door, mk, seed, wid)
+    async with mk() as s:
+        await s.execute(text("UPDATE guild_work_orders SET status = 'cancelled' WHERE id = :o"), {"o": first["posted_order_id"]})
+        await s.commit()
+    read_on, inside = door.W._read_own_permit, []
+
+    async def meanwhile(db, agent, w, request):
+        await read_on(db, agent, w, request)
+        if not inside:
+            inside.append(True)
+            await _act(door, mk, seed, wid, "post_again", "s1")
+    monkeypatch.setattr(door.W, "_read_own_permit", meanwhile)
+    await _act(door, mk, seed, wid, "post_again", "s1")
+    rows = await _step_rows(mk, wid)
+    assert rows["s1"][1] == 2, rows
+    assert len(door.deposits) == 2, door.deposits        # the first post and one more
+
+
+async def test_wf2_a_skip_that_read_the_step_before_post_again_wrote_closes_nothing(mk, door, monkeypatch):
+    """92-UK2: the step was posted again inside the skip's window: its new order is open and funded, so the step is not skipped."""
+    seed = await _seed(mk)
+    wid = await _make(door, mk, seed, 4, 4)
+    first = await _advance(door, mk, seed, wid)
+    async with mk() as s:
+        await s.execute(text("UPDATE guild_work_orders SET status = 'cancelled' WHERE id = :o"), {"o": first["posted_order_id"]})
+        await s.commit()
+    read_on, inside = door.W._read_own_permit, []
+
+    async def meanwhile(db, agent, w, request):
+        await read_on(db, agent, w, request)
+        if not inside:
+            inside.append(True)
+            await _act(door, mk, seed, wid, "post_again", "s1")
+    monkeypatch.setattr(door.W, "_read_own_permit", meanwhile)
+    with pytest.raises(HTTPException) as e:
+        await _act(door, mk, seed, wid, "skip", "s1")
+    assert e.value.status_code == 409 and "waits for no act" in e.value.detail, e.value.detail
+    rows = await _step_rows(mk, wid)
+    assert rows["s1"][1] == 2 and rows["s1"][0] and not rows["s1"][2], rows
+
+
 async def test_wf2_a_split_step_is_skipped_or_posted_again_and_a_skip_is_on_the_chain(mk, door):
     from agentvault_registry.services import workflow_rules as wr
     seed = await _seed(mk)
@@ -1237,3 +1282,16 @@ async def test_an_organizations_parked_step_is_freed_only_when_its_last_try_is_o
     await door.redis.delete(door.W._lock_key(step_id))                        # the organization's run holds it after a lost answer
     assert (await _cancel(door, mk, seed, wid, who="colleague"))["status"] == "cancelled"
     assert await _claim(mk, wid) is None
+
+
+async def test_one_run_lets_one_through_and_the_next_one_after_it(mk):
+    """92-UK2 (services/one_run): the lock of the staking repair, against a real Postgres, across commits of the act's own session."""
+    from agentvault_registry.services.one_run import one_run
+    async with mk() as a, mk() as b:
+        async with one_run(a, "repair") as first:
+            await a.commit()                                       # the act commits while it runs
+            async with one_run(b, "repair") as second:
+                async with one_run(b, "another") as other:
+                    assert (first, second, other) == (True, False, True)
+        async with one_run(b, "repair") as later:
+            assert later is True

@@ -53,6 +53,7 @@
       "reactor FrameFederationRevokedReactor (background_tasks/reactor_frame_federation_revoked.py)"
     ],
     "FxSwapSettled": [
+      "reactor FxArrivalsReactor (background_tasks/reactor_fx_arrivals.py)",
       "reactor FxSwapSettledTrustReactor (background_tasks/reactor_peer_trust_observed.py)"
     ],
     "OperatorApplicationRevoked": [
@@ -97,7 +98,7 @@
       "store: routers/projections.py, cross_frame_audit: the bridge events counted per peer"
     ]
   },
-  "release": "V0691",
+  "release": "V0692",
   "retiring": {},
   "types": [
     "AdminBroadcastEdited",

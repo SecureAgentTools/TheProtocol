@@ -5,7 +5,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { AxiosError } from 'axios'
 
 const h = vi.hoisted(() => ({
   org: { listOrgWorkOrders: vi.fn() } as Record<string, ReturnType<typeof vi.fn>>,
@@ -94,22 +93,13 @@ describe('a newer delivery than the one shown (90-HA)', () => {
   })
 })
 
-// 91-IN: an act in a row can move units out of or back into the account shown above the list, and so can a posted order
+// 91-IN: an act in a row can move units out of or back into the account shown above the list, (a posted order is made on the desk's page since 92-FN)
 describe('after an act the page is told that units may have moved', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     h.org.listOrgWorkOrders.mockResolvedValue({ orders: [{ ...OPEN.order, bid_count: 2 }] })
     h.guild.detail.mockResolvedValue(OPEN)
   })
-  const post = async (w: any) => {
-    await w.find('[data-testid="owo-post-door"]').trigger('click')
-    const fields = w.findAll('.owo-form input')
-    await fields[0].setValue('Paint the sign')
-    await w.find('.owo-form input[type="number"]').setValue('6')
-    await again(w)
-  }
-  const again = async (w: any) => { await w.find('[data-testid="owo-submit"]').trigger('click'); await flushPromises() }
-
   it('an act in an open row says so', async () => {
     const w = mount(OrgWorkOrders, { props: { orgId: 'org-1', canManage: true } })
     await flushPromises()
@@ -119,19 +109,5 @@ describe('after an act the page is told that units may have moved', () => {
     w.findComponent({ name: 'OrgWorkOrderDetail' }).vm.$emit('changed')
     await flushPromises()
     expect(w.emitted('units-moved')).toHaveLength(1)
-  })
-
-  it('a posted order says so, and one whose answer was lost says so too; a refused one does not', async () => {
-    h.org.postOrgWorkOrder = vi.fn().mockRejectedValueOnce(Object.assign(new AxiosError('no'), { response: { status: 400, data: { detail: 'no' } } }))
-      .mockRejectedValueOnce(new AxiosError('Network Error', 'ERR_NETWORK')).mockResolvedValue({ id: 'o9' })
-    const w = mount(OrgWorkOrders, { props: { orgId: 'org-1', canManage: true } })
-    await flushPromises()
-    await post(w)
-    expect(h.org.postOrgWorkOrder).toHaveBeenCalledTimes(1)
-    expect(w.emitted('units-moved'), 'refused: nothing moved').toBeUndefined()
-    await again(w)
-    expect(w.emitted('units-moved'), 'lost answer: it may have moved').toHaveLength(1)
-    await again(w)
-    expect(w.emitted('units-moved')).toHaveLength(2)
   })
 })

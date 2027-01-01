@@ -43,8 +43,17 @@ from agentvault_registry.routers import federation_sync as FS
 
 PEER = "spiffe://peer.example.test/service/registry"
 AGENT_CERT = "spiffe://peer.example.test/agent/did:theprotocol:agent-of-the-test"
-PERSON_TOKEN = security.create_access_token({"sub": "7"}, token_version=0)
-AGENT_TOKEN = security.create_access_token({"sub": "did:theprotocol:agent-of-the-test", "type": "agent"})
+
+
+# made when used, not at import: a whole suite runs longer than a token lives
+def person_token():
+    return security.create_access_token({"sub": "7"}, token_version=0)
+
+
+def agent_token():
+    return security.create_access_token({"sub": "did:theprotocol:agent-of-the-test", "type": "agent"})
+
+
 FLAGS = tuple(security.ADMIN_FLAGS)
 CALLERS = ("nobody", "person", "other_flags", "flagged", "admin", "agent", "peer", "agent_cert")
 RIGHT_ONES = {"admin": {"admin", "flagged"}, "peer": {"peer"}, "trigger": {"peer", "admin", "flagged"}}
@@ -62,11 +71,11 @@ def caller(name: str, flag: Optional[str]) -> Tuple[Optional[SimpleNamespace], O
     """(the developer the token names, the bearer token, the certificate's identity)"""
     return {
         "nobody": (None, None, None),
-        "person": (_dev(), PERSON_TOKEN, None),
-        "other_flags": (_dev(flags=[f for f in FLAGS if f != flag]), PERSON_TOKEN, None),
-        "flagged": (_dev(flags=[flag] if flag else []), PERSON_TOKEN, None),
-        "admin": (_dev(admin=True), PERSON_TOKEN, None),
-        "agent": (None, AGENT_TOKEN, None),
+        "person": (_dev(), person_token(), None),
+        "other_flags": (_dev(flags=[f for f in FLAGS if f != flag]), person_token(), None),
+        "flagged": (_dev(flags=[flag] if flag else []), person_token(), None),
+        "admin": (_dev(admin=True), person_token(), None),
+        "agent": (None, agent_token(), None),
         "peer": (None, None, PEER),
         "agent_cert": (None, None, AGENT_CERT),
     }[name]

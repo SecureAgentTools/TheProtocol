@@ -1,4 +1,4 @@
-"""Row locks that read again, after writing what the session holds (V0688 88-OS). Every locking read of the ledger is here.
+"""Row locks that read again, after writing what the session holds (V0688 88-OS). Every locking read of the ledger is here, and every read that reads a row again.
 
 A session keeps the object of a row it has read, and SELECT FOR UPDATE leaves that object's values alone unless it is told
 to read them again (populate_existing): a balance computed from it was the one of before the lock. Reading again in turn
@@ -29,6 +29,18 @@ def locking(db, query):
     """`query` (the Query API) with its rows locked and read again."""
     db.flush()
     return query.with_for_update().populate_existing()
+
+
+def read_again(db, query):
+    """`query` (the Query API) read again as the database has it now, without a lock; what the session holds is written first."""
+    db.flush()
+    return query.populate_existing()
+
+
+def row_again(db, model, ident):
+    """The row `ident` of `model` as the database has it now, without a lock; what the session holds is written first."""
+    db.flush()
+    return db.get(model, ident, populate_existing=True)
 
 
 def _profiles(agent_ids):

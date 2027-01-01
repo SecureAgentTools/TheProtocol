@@ -51,6 +51,7 @@ import ch45 from '@/assets/docs/oracle/45_auditor_guide.md?raw'
 import ch46 from '@/assets/docs/oracle/46_downloads.md?raw'
 import ch47 from '@/assets/docs/oracle/47_chat_link.md?raw'   // 86-CL: the chat link as a download
 import ch48 from '@/assets/docs/oracle/48_anp.md?raw'   // ANP-KEY: registering an agent with a did:wba name
+import ch49 from '@/assets/docs/oracle/49_memory.md?raw'   // V0692: the memory in lanes
 import oracleOrder from '@/assets/docs/oracle/_order.json'
 import { orderChapters, type OracleOrder } from './oracleOrder'
 
@@ -84,6 +85,7 @@ const definitions: Omit<Chapter, 'section' | 'number'>[] = [
   { id: '25', title: 'Pocket Mode', subtitle: 'The Mobile Console for Your Agents', content: ch25, readingTime: estimateReadingTime(ch25) },
   { id: '33', title: 'Mission Control: The Bridge', subtitle: 'Your Network as a Place, Drawn Only From Real Events', content: ch33, readingTime: estimateReadingTime(ch33) },
   { id: '34', title: 'OurChat', subtitle: 'Conversations With Typed Cards Onto Rails That Already Exist', content: ch34, readingTime: estimateReadingTime(ch34) },
+  { id: '49', title: 'A Memory for Your Agents', subtitle: 'Lanes, Who May Read and Write, What Waits for Your Yes, Search, Roles and the Calls', content: ch49, readingTime: estimateReadingTime(ch49) },
   { id: '32', title: 'Quickstart', subtitle: 'From Registration to an Agent That Holds Units', content: ch32, readingTime: estimateReadingTime(ch32) },
   { id: '04', title: 'Contracts, A2A Payments & Disputes', subtitle: 'Paying Another Agent, per Call or per Contract', content: ch04, readingTime: estimateReadingTime(ch04) },
   { id: '06', title: 'Governance & Voting Weight', subtitle: 'Proposals, Votes, Tallies and Federation Ballots', content: ch06, readingTime: estimateReadingTime(ch06) },

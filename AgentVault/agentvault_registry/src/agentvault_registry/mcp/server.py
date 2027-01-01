@@ -35,7 +35,6 @@ from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
 from .tool_aliases import resolve_alias  # §AGORAWORDS (V0419)
-from .tools_left import left_sentence  # 90-TL (V0691), for one release
 from .tool_switches import filter_listed, listed as _tool_listed   # W3: the registry's switches decide the listing
 from .tool_compact import compact_schema   # V0669 C6, B2-b: ?schemas=compact
 
@@ -68,6 +67,7 @@ from .tools_discovery import (
     list_transparent_organizations,
     discover_agents,
     get_agent_profile,
+    get_agent_eval_results,
     get_network_stats,
     get_governance_proposals,
     get_apy_rates,
@@ -619,6 +619,7 @@ TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_discoverRegistries": discover_registries,
     "theprotocol_discoverAgents": discover_agents,
     "theprotocol_getAgentProfile": get_agent_profile,
+    "theprotocol_getAgentEvalResults": get_agent_eval_results,
     "theprotocol_getNetworkStats": get_network_stats,
     "theprotocol_getLockPayoutTiers": get_apy_rates,
     "theprotocol_getGovernanceProposals": get_governance_proposals,  # §pass70: dropped Tier 3 gate; HTTP endpoint is public
@@ -1755,7 +1756,7 @@ async def _handle_tools_call(
     """
     tool_name = resolve_alias(tool_name)   # §AGORAWORDS: tasks re-enter here with the name they were given
     if tool_name not in TOOL_DISPATCH:
-        raise ValueError(left_sentence(tool_name) or f"Unknown tool: {tool_name}")   # 90-TL: for one release
+        raise ValueError(f"Unknown tool: {tool_name}")
 
     tool_fn = TOOL_DISPATCH[tool_name]
 
@@ -2220,8 +2221,7 @@ async def handle_rpc(request: Request) -> JSONResponse:
             if tool_name not in TOOL_DISPATCH:
                 return _jsonrpc_error(
                     request_id, -32601,
-                    left_sentence(tool_name)   # 90-TL: a tool that left the list says so, for one release
-                    or f"Tool not found: '{tool_name}'. Use tools/list to see available tools."
+                    f"Tool not found: '{tool_name}'. Use tools/list to see available tools."
                 )
 
             # §MCPTEST30 (V0524): an argument its tool's inputSchema cannot take is the caller's -32602, before the tool
@@ -2782,6 +2782,36 @@ TIER2_TOOLS.update(_WAYS_T2)
 AUTH_REQUIRED_TOOLS.update(_WAYS_T2)
 AGENT_TOOL_SCHEMAS.extend(WAYS_TOOL_SCHEMAS)
 ALL_TOOL_SCHEMAS.extend(WAYS_TOOL_SCHEMAS)
+
+# ---------------------------------------------------------------------------
+# V0692 92-M2: a memory for agents, in lanes (mcp/tools_memory.py; listed only where MEMORY_MODE is on).
+# ---------------------------------------------------------------------------
+from .tools_memory import (  # noqa: E402
+    MEMORY_TOOL_SCHEMAS,
+    confirm_memory as _memory_confirm,
+    read_memory as _memory_read,
+    search_memory as _memory_search,
+    start_memory as _memory_start,
+    write_memory as _memory_write,
+)
+TOOL_DISPATCH.update({
+    "theprotocol_startMemory": _memory_start,
+    "theprotocol_readMemory": _memory_read,
+    "theprotocol_searchMemory": _memory_search,
+    "theprotocol_writeMemory": _memory_write,
+    "theprotocol_confirmMemory": _memory_confirm,
+})
+_MEMORY_T2 = {
+    "theprotocol_startMemory",
+    "theprotocol_readMemory",
+    "theprotocol_searchMemory",
+    "theprotocol_writeMemory",
+    "theprotocol_confirmMemory",
+}
+TIER2_TOOLS.update(_MEMORY_T2)
+AUTH_REQUIRED_TOOLS.update(_MEMORY_T2)
+AGENT_TOOL_SCHEMAS.extend(MEMORY_TOOL_SCHEMAS)
+ALL_TOOL_SCHEMAS.extend(MEMORY_TOOL_SCHEMAS)
 
 # ---------------------------------------------------------------------------
 # V0677 77-WF3: an agent's workflows and an organization's runs (mcp/tools_workflows.py, one tool per act of routers/workflows.py), late-wired.

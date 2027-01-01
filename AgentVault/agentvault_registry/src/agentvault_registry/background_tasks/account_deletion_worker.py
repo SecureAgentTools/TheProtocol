@@ -113,6 +113,12 @@ class AccountDeletionWorker:
                         pass
                     continue
                 try:
+                    # 92-CN: the row is held to the commit and read again: an administrator's at-once call beside this cycle
+                    # drains once, and a deletion cancelled while earlier accounts ran is not carried out
+                    await db.refresh(dev, with_for_update={"key_share": True})
+                    if dev.deletion_status != DELETION_STATUS_PENDING:
+                        await db.rollback()
+                        continue
                     report = await anonymize_developer(
                         db, dev, actor_email_for_audit="account_deletion_worker"
                     )

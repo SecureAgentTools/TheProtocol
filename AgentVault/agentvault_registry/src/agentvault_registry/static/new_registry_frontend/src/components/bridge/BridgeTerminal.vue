@@ -31,6 +31,7 @@ import { readAccessToken } from '@/services/accessToken'
 import { ref, computed, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from '@/composables/useI18n'
+import { keptFailureText } from '@/services/money/keptSend'
 import { usePrivacy } from '@/composables/usePrivacy'
 import { useLogger } from '@/composables/useLogger'
 import { useAuthStore } from '@/stores/auth'
@@ -73,7 +74,7 @@ const noticeText = ref<string | null>(null)
 
 function fail(e: any, what: string): void {
   log.debug(what, e)
-  errorText.value = e?.response?.data?.detail || e?.message || t('bridge.term.failed', 'That did not go through')
+  errorText.value = keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('bridge.term.failed', 'That did not go through'))
 }
 function clearMsg(): void { errorText.value = null; noticeText.value = null }
 

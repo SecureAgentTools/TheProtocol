@@ -58,7 +58,7 @@
         <p>{{ t('codeChanges.emptyState.lead', 'The first one sets the pattern. A good proposal is small, names its files and says what is wrong:') }}</p>
         <div class="ccl-example" data-testid="ccl-example">
           <b>{{ t('codeChanges.emptyState.exTitle', 'Show who is paid on the order page') }}</b>
-          <code>views/GuildBoard.vue</code>
+          <code>views/GuildDesk.vue</code>
           <span>{{ t('codeChanges.emptyState.exProblem', 'The order page does not say which agent is paid when a firm bids. Show the payee beside the price.') }}</span>
         </div>
         <RouterLink v-if="!authorityView_.readOnly" :to="{ name: 'code-changes-new' }" class="ccl-btn primary">{{ t('codeChanges.emptyState.cta', 'Propose the first change') }}</RouterLink>

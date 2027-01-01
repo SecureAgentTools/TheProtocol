@@ -19,8 +19,9 @@
       <Icon name="mdi:chevron-left" aria-hidden="true" />
     </button>
     <button v-for="s in sections()" :key="s.key" type="button" class="csp-edge" :data-testid="`csp-edge-${s.key}`"
-            :aria-label="edgeCount(s) ? `${s.label}: ${s.count}` : s.label" :title="s.label" @click="unfold(s.key)">
-      <Icon :name="EDGE_ICON[s.key]" aria-hidden="true" />
+            :aria-label="edgeName(s)" :title="edgeName(s)" @click="unfold(s.key)">
+      <SessionMark v-if="s.key === 'sessions'" :state="sessionsMark" />
+      <Icon v-else :name="EDGE_ICON[s.key]" aria-hidden="true" />
       <span v-if="edgeCount(s)" class="csp-edge-count" :data-testid="`csp-edge-${s.key}-count`">{{ s.count }}</span>
     </button>
   </aside>
@@ -32,7 +33,7 @@
       </button>
     </div>
     <section v-for="s in sections()" :key="s.key" class="csp-sec" :data-testid="`csp-${s.key}`" :data-open="open[s.key] ? '1' : '0'">
-      <h3 class="csp-h">
+      <h3 class="csp-h" :class="{ 'csp-h--with': s.key === 'sessions' }">
         <button type="button" class="csp-head" :aria-expanded="open[s.key] ? 'true' : 'false'" :aria-controls="`${uid}-${s.key}`"
                 :data-testid="`csp-${s.key}-toggle`" @click="toggle(s.key)">
           <span class="csp-lbl">{{ s.label }}</span>
@@ -42,11 +43,16 @@
           <span v-if="s.count" class="csp-count" :data-testid="`csp-${s.key}-count`">{{ s.count }}</span>
           <Icon name="mdi:chevron-right" class="csp-caret" :class="{ open: open[s.key] }" aria-hidden="true" />
         </button>
+        <!-- V0692 92-SP4: the sessions opened wide: the day, what it used, the graph -->
+        <button v-if="s.key === 'sessions'" type="button" class="csp-wide" data-testid="csp-sessions-wide" @click="emit('wide')">
+          {{ t('ourstate.sessions.openWide', 'Open wide') }}</button>
       </h3>
       <!-- approvals stay mounted while folded (v-show): the count stays live and an arriving card still refreshes them -->
       <div v-if="s.key === 'approvals'" v-show="open.approvals" :id="`${uid}-approvals`" class="csp-body">
         <slot name="approvals" />
       </div>
+      <!-- V0692 92-SP3: the viewer's own agents' sessions, handed in only while there is a report -->
+      <div v-else-if="s.key === 'sessions' && open.sessions" :id="`${uid}-sessions`" class="csp-body"><slot name="sessions" /></div>
       <div v-else-if="s.key === 'board' && open.board" :id="`${uid}-board`" class="csp-body"><slot name="board" /></div>
       <div v-else-if="s.key === 'live' && open.live" :id="`${uid}-live`" class="csp-body"><slot name="live" /></div>
       <!-- V0662: the session board, handed in for the room's operators only -->
@@ -172,6 +178,9 @@ import { memberCountText } from '@/services/memberCount'
 import { saveSidePanelOpen, sidePanelOpen, type SideSection } from '@/services/chat/sidePanel'
 import { mentionLabel, ringOf, type Ring } from '@/services/chat/presenceRing'
 import OurStateIdentity from '@/components/ourstate/OurStateIdentity.vue'
+import SessionMark from '@/components/ourstate/SessionMark.vue'
+import type { KeeperState, RowState } from '@/services/chat/sessionsView'
+import { markWord } from '@/services/chat/sessionsWords'
 import { memberDm, memberHome, memberKind, memberMention, memberPid, memberProfile, memberStatus, type DmTarget,
   type RoomMember } from '@/services/chat/roomMembers'
 import { safeExternalUrl } from '@/utils/safeUrl'   // V0672 72-W2 fix-up: a profile on another registry is an address that registry wrote
@@ -203,8 +212,13 @@ const props = withDefaults(defineProps<{
   showApprovals?: boolean
   /** the whole side folded to its edge (the thread keeps this) */
   folded?: boolean
+  /** V0692 92-SP3: how many of the viewer's sessions are open, in words, and the most urgent mark (the folded edge) */
+  sessionsCount?: string
+  sessionsMark?: RowState | KeeperState
+  /** a direct message with an agent of the viewer's own: the sessions and nothing else */
+  sessionsOnly?: boolean
 }>(), { approvalsCount: null, focusApprovals: false, wakeModes: null, canSetWake: false, wakeBusy: null, boardFirstLine: '', mentionsCount: 0,
-  roomId: '', token: '', showApprovals: true, folded: false })
+  roomId: '', token: '', showApprovals: true, folded: false, sessionsCount: '', sessionsMark: 'closed', sessionsOnly: false })
 const emit = defineEmits<{
   (e: 'set-wake', key: string, mode: WakeMode): void
   /** V0655 (ay): open a direct message to this agent over the room; V0672 72-W2: or to a room's member, here or elsewhere */
@@ -213,6 +227,8 @@ const emit = defineEmits<{
   (e: 'mention', label: string): void
   /** the person folded the side to its edge, or opened it again */
   (e: 'fold', folded: boolean): void
+  /** V0692 92-SP4: open the sessions wide */
+  (e: 'wide'): void
 }>()
 const agentKey = (did: string) => `agt:${String(did || '').toLowerCase()}`
 /** A member's wake mode here, or '' for an agent of the organization that is not a member of this room. */
@@ -233,10 +249,14 @@ function toggle(s: SideSection) {
 
 /* the folded edge: one icon per section, with a number only where something waits for this person */
 const EDGE_ICON: Record<SideSection, string> = {
-  approvals: 'mdi:check-circle-outline', board: 'mdi:clipboard', live: 'mdi:pulse', agentstatus: 'mdi:robot-outline', mentions: 'mdi:at',
+  approvals: 'mdi:check-circle-outline', sessions: 'mdi:play-circle', board: 'mdi:clipboard', live: 'mdi:pulse', agentstatus: 'mdi:robot-outline', mentions: 'mdi:at',
   room: 'mdi:account-group', present: 'mdi:account-multiple-outline',
 }
 const edgeCount = (s: { key: SideSection; count: string }) => (s.key === 'approvals' || s.key === 'mentions') && !!s.count
+function edgeName(s: { key: SideSection; label: string; count: string }): string {
+  if (s.key === 'sessions') return `${s.label}: ${markWord(props.sessionsMark, { t, tp })}`
+  return edgeCount(s) ? `${s.label}: ${s.count}` : s.label
+}
 const foldEl = ref<HTMLButtonElement | null>(null)
 function fold() {
   emit('fold', true)
@@ -346,6 +366,8 @@ function sections() {
   const out: Array<{ key: SideSection; label: string; count: string }> = []
   if (props.showApprovals) out.push({ key: 'approvals', label: t('ourstate.side.approvals', 'Approvals'),
     count: props.approvalsCount ? String(props.approvalsCount) : '' })
+  if (slots.sessions) out.push({ key: 'sessions', label: t('ourstate.side.sessions', 'Sessions'), count: props.sessionsCount })
+  if (props.sessionsOnly) return out
   if (slots.board) out.push({ key: 'board', label: t('ourstate.side.board', 'Status board'), count: '' })
   if (slots.live) out.push({ key: 'live', label: t('ourstate.side.live', 'Live cards'), count: '' })
   if (slots.agentstatus) out.push({ key: 'agentstatus', label: t('ourstate.thread.agentStatusTitle', 'Agent status'), count: '' })
@@ -405,6 +427,11 @@ a.csp-home:hover, a.csp-home:focus-visible { opacity: 1; text-decoration: underl
 .csp-member .csp-status[data-live='1'] { color: var(--nc-primary, #00d2d2); }
 .csp-sec:last-child { border-bottom: 0; }
 .csp-h { margin: 0; font: inherit; }
+.csp-h--with { display: flex; align-items: center; gap: 8px; }
+.csp-h--with .csp-head { flex: 1; min-width: 0; }
+.csp-wide { flex: none; min-height: 30px; padding: 0 10px; border: 1px solid var(--nc-border, #2a3140); border-radius: 99px; background: none; color: #c9d1dc; font: inherit; font-size: .74rem; cursor: pointer; }
+.csp-wide:focus-visible { outline: 2px solid var(--nc-primary, #00d2d2); outline-offset: 1px; }
+@media (pointer: coarse) { .csp-wide { min-height: 44px; } }
 .csp-head { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 2px; border: 0; background: none;
   color: inherit; cursor: pointer; text-align: left; }
 .csp-head:focus-visible { outline: 2px solid var(--nc-primary, #00d2d2); outline-offset: -2px; border-radius: 6px; }

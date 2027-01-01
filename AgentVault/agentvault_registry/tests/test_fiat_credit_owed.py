@@ -64,6 +64,12 @@ class _Db:
     async def commit(self):
         self.commits += 1
 
+    async def refresh(self, _row):
+        pass
+
+    async def execute(self, *_a, **_k):      # the routed handler's two look-ups: no other row, no active partner
+        return SimpleNamespace(scalar_one_or_none=lambda: None)
+
     async def __aenter__(self):
         return self
 
@@ -74,7 +80,18 @@ class _Db:
 @pytest.fixture()
 def rig(monkeypatch):
     """The router's collaborators recorded: the session, the shared rail, the finishing steps."""
-    st = SimpleNamespace(calls=[], seen_at_call=[], emitted=[], mailed=[], flare=[], prov=[], failed=[], db=None, answer=None)
+    st = SimpleNamespace(calls=[], seen_at_call=[], emitted=[], mailed=[], flare=[], prov=[], failed=[], db=None, answer=None,
+                         rows=[], legs=[])
+
+    async def rows_under(_db, refs):
+        if isinstance(st.rows, Exception):
+            raise st.rows
+        return {ref: st.rows for ref in refs if st.rows}
+
+    async def legs(agent, reason, rows):
+        st.legs.append((agent, reason, [r["transaction_id"] for r in rows]))
+    monkeypatch.setattr("agentvault_registry.services.escrow.rows_under", rows_under)
+    monkeypatch.setattr("agentvault_registry.services.reward_funding._emit_leg_events", legs)
 
     def use(purchase, answer):
         st.db, st.answer = _Db(purchase), answer
@@ -232,3 +249,275 @@ def test_the_instruments_the_worker_and_the_migration():
     text = (SRC / "alembic" / "versions" / "0189_fiat_credit_owed.py").read_text()
     assert 'revision = "0189_fiat_credit_owed"' in text and 'down_revision = "0188_genesis_grant_owed"' in text
     assert "SET status = 'failed', failure_reason = 'reward_fund_failed'" in text and len("0189_fiat_credit_owed") <= 32
+
+
+# 92-UK2: what the ledger already booked for a purchase is not sent again, and an admin's replay takes the purchase's own path
+
+def _row(amount, *, age_s=3600, tx="tx-9"):
+    at = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age_s)).isoformat()
+    return {"amount": amount, "transaction_id": tx, "at": at, "sender": "did:theprotocol:teg_system_treasury",
+            "receiver": "did:theprotocol:buyer-0001", "attached_message": "ref:fiat-fp-0001|via:treasury",
+            "type": "reward_fund_treasury", "status": "completed"}
+
+
+def test_a_credit_the_ledger_already_booked_is_finished_and_not_sent_again(rig):
+    p = _purchase(status="pending")
+    st = rig(p, {"status": "completed", "first_transaction_id": "tx-second"})
+    st.rows = [_row("2000.0000000000")]
+    assert _run() == "completed"
+    assert st.calls == [] and p.avt_transfer_tx_id == "tx-9"
+    assert st.legs == [(p.agent_did, "fiat_purchase", ["tx-9"])], "a credit whose answer got lost gets its history line"
+    assert [e["event_type"] for e in st.emitted] == ["FiatPurchaseSettled"]
+
+
+def test_a_part_booked_long_ago_is_a_partial_and_nothing_more_is_sent(rig):
+    p = _purchase(status="processing")
+    st = rig(p, {"status": "completed"})
+    st.rows = [_row("500")]
+    assert _run() == "failed"
+    assert st.calls == [] and p.failure_reason.startswith("reward_fund_partial: funded 500 of 2000, shortfall 1500"), p.failure_reason
+
+
+def test_a_part_booked_a_moment_ago_waits_for_its_rest(rig):
+    p = _purchase(status="processing")
+    st = rig(p, {"status": "completed"})
+    st.rows = [_row("500", age_s=5)]
+    assert _run() == "processing"
+    assert st.calls == [] and p.failure_reason.startswith("credit_owed: "), p.failure_reason
+
+
+def test_rows_that_cannot_be_read_send_nothing(rig):
+    p = _purchase(status="processing")
+    st = rig(p, {"status": "completed"})
+    st.rows = RuntimeError("no whole answer")
+    assert _run() == "processing"
+    assert st.calls == [] and p.credit_next_attempt_at is not None
+
+
+def _routed(**kw):
+    base = dict(routed=True, agent_did=None, anonymous_flow=True, refunded_at=None, customer_email="a@example.org",
+                stripe_session_id="cs_1", stripe_payment_intent_id="pi_1", stripe_event_id="evt_1", payment_provider="stripe",
+                provider_event_id="evt_1", provider_session_id="cs_1", provider_payment_id="pi_1",
+                target_operator_registry_name="nt-operator", target_operator_did="did:theprotocol:op-0001",
+                status="processing", cross_teg_correlation_id=None, operator_callback_status=None)
+    base.update(kw)
+    return _purchase(**base)
+
+
+def _direct(**kw):
+    return _routed(**{"routed": False, "agent_did": "did:theprotocol:buyer-0001", "anonymous_flow": False,
+                      "target_operator_registry_name": None, "target_operator_did": None, **kw})
+
+
+@pytest.fixture()
+def replay(rig, monkeypatch):
+    """An admin's replay of one row: which handler starts, and what it finds on the row."""
+    def press(purchase, *, this_registry="mainframe"):
+        rig(purchase, {"status": "completed"})
+        seen = []
+
+        def handler(name):
+            async def run(event):
+                seen.append((name, purchase.failure_reason, event.metadata.get("operator_did")))
+            return run
+        monkeypatch.setattr(fo, "_handle_checkout_completed", handler("direct"))
+        monkeypatch.setattr(fo, "_handle_routed_settle", handler("routed"))
+        monkeypatch.setattr(fo, "_operator_registry_self_name", lambda: this_registry)
+        asyncio.run(fo.admin_replay_purchase(purchase.id, db=fo.AsyncSessionLocal(), admin=SimpleNamespace(id=1)))
+        return seen
+    return press
+
+
+def test_a_replay_of_a_routed_purchase_takes_the_routed_path(replay):
+    seen = replay(_routed(status="pending"))
+    assert [s[0] for s in seen] == ["routed"], seen
+    assert seen[0][2] == "did:theprotocol:op-0001"
+
+
+def test_a_replay_of_a_direct_purchase_takes_the_direct_path(replay):
+    assert [s[0] for s in replay(_direct(status="failed", failure_reason="reward_fund_failed"))] == ["direct"]
+
+
+@pytest.mark.parametrize("reason", [None, "cross_teg_fund_error: the process went away"])
+def test_a_routed_replay_of_a_send_that_may_have_left_is_a_resume(replay, reason):
+    seen = replay(_routed(status="processing", failure_reason=reason))
+    assert seen[0][1].startswith(fo.UNCERTAIN_FUND_PREFIXES), seen
+
+
+def test_a_routed_replay_keeps_what_the_row_knows_of_an_uncertain_send(replay):
+    seen = replay(_routed(failure_reason="cross_teg_fund_5xx_pending_retry: 503 Peer TEG unreachable"))
+    assert seen[0][1] == "cross_teg_fund_5xx_pending_retry: 503 Peer TEG unreachable"
+
+
+@pytest.mark.parametrize("make", [_routed, _direct])
+def test_a_refunded_purchase_is_not_replayed(replay, make):
+    p = make(status="failed", refunded_at=datetime.datetime.now(datetime.timezone.utc))
+    with pytest.raises(fo.HTTPException) as e:
+        replay(p)
+    assert e.value.status_code == 400 and "refunded" in str(e.value.detail), e.value.detail
+    assert p.status == "failed"
+
+
+def test_the_operator_does_not_replay_a_routed_purchase(replay):
+    with pytest.raises(fo.HTTPException) as e:
+        replay(_routed(), this_registry="nt-operator")
+    assert e.value.status_code == 400 and "mainframe" in str(e.value.detail).lower(), e.value.detail
+
+
+def test_a_purchase_being_credited_now_is_not_replayed(replay):
+    due = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=200)
+    with pytest.raises(fo.HTTPException) as e:
+        replay(_direct(status="processing", failure_reason="credit_owed: in_flight", credit_next_attempt_at=due))
+    assert e.value.status_code == 409
+
+
+@pytest.mark.parametrize("reason,refunds", [("cross_teg_fund_uncertain: replayed by an administrator", 0), (None, 1)])
+def test_an_inactive_partner_refunds_only_what_never_left(rig, monkeypatch, reason, refunds):
+    p = _routed(failure_reason=reason, status="processing", provider_event_id=None, stripe_event_id=None)
+    rig(p, {"status": "completed"})
+    asked = []
+
+    async def refund(*a):
+        asked.append(a)
+        return "re_1"
+    monkeypatch.setattr(fo, "_refund_stripe_payment_intent", refund)
+    event = SimpleNamespace(provider="stripe", provider_event_id="evt_2", provider_session_id="cs_1",
+                            provider_payment_id="pi_1", metadata={"fiat_purchase_id": p.id, "operator_did": "did:theprotocol:op-0001"})
+    asyncio.run(fo._handle_routed_settle(event))
+    assert len(asked) == refunds, asked
+    assert p.status == ("failed" if refunds else "processing")
+
+
+# ---- 92-UK2: a settled routed purchase stays settled -----------------------------------------------------------------------
+
+def _late_event(p, event_id="evt_9"):
+    return SimpleNamespace(provider="stripe", provider_event_id=event_id, provider_session_id="cs_1", provider_payment_id="pi_1",
+                           metadata={"fiat_purchase_id": p.id, "operator_did": "did:theprotocol:op-0001"})
+
+
+def _refunds(monkeypatch):
+    asked = []
+
+    async def refund(*a):
+        asked.append(a)
+        return "re_1"
+    monkeypatch.setattr(fo, "_refund_stripe_payment_intent", refund)
+    return asked
+
+
+@pytest.mark.parametrize("state", [{"status": "completed"}, {"status": "refunded"},
+                                   {"status": "failed", "refunded_at": datetime.datetime(2026, 12, 1)}])
+def test_a_late_event_leaves_a_settled_routed_purchase_alone(rig, monkeypatch, state):
+    p = _routed(provider_event_id=None, stripe_event_id=None, **state)
+    st = rig(p, {"status": "completed"})
+    asked = _refunds(monkeypatch)
+    before = dict(vars(p))
+    asyncio.run(fo._handle_routed_settle(_late_event(p)))
+    assert vars(p) == before and not asked and st.db.commits == 0, (p, asked)
+
+
+def test_a_routed_purchase_whose_units_left_is_never_refunded(rig, monkeypatch):
+    p = _routed(provider_event_id=None, stripe_event_id=None, cross_teg_correlation_id="fp-0001")
+    rig(p, {"status": "completed"})
+    asked = _refunds(monkeypatch)
+    asyncio.run(fo._handle_routed_settle(_late_event(p)))
+    assert not asked and p.status == "processing", (p.status, asked)
+
+
+@pytest.mark.parametrize("acked,status", [(True, "completed"), (False, "processing")])
+def test_a_routed_settle_that_sends_keeps_no_reason_from_an_earlier_try(rig, monkeypatch, acked, status):
+    p = _routed(provider_event_id=None, stripe_event_id=None, stripe_payment_intent_id="pi_1",
+                failure_reason="cross_teg_fund_uncertain: replayed by an administrator", requested_developer_name=None,
+                requested_agent_name=None, operator_callback_attempts=0)
+    st = rig(p, {"status": "completed"})
+    found = iter([None, SimpleNamespace(name="nt-operator"), SimpleNamespace(id=1)])   # the event's row, the partner, the admin
+
+    async def execute(*_a, **_k):
+        value = next(found)
+        return SimpleNamespace(scalar_one_or_none=lambda: value)
+    st.db.execute = execute
+
+    async def fund(**kw):
+        return {"status": "completed", "correlation_id": "fp-0001"}
+
+    async def callback(**kw):
+        return acked, "" if acked else "no answer"
+    monkeypatch.setattr("agentvault_registry.routers.teg_integration.cross_teg_treasury_fund", fund)
+    monkeypatch.setattr(fo, "_post_operator_callback", callback)
+    asyncio.run(fo._handle_routed_settle(_late_event(p)))
+    assert (p.status, p.failure_reason, p.cross_teg_correlation_id) == (status, None, "fp-0001"), p
+
+
+# ---- 92-UK2: the operator's half asks the ledger's rows before it pays ------------------------------------------------------
+
+BUYER = "did:theprotocol:buyer-0001"
+
+
+def _paid_to(who):
+    return [{"transaction_id": "tx-paid", "receiver": who, "amount": "2000", "attached_message": "ref:fp-0001",
+             "type": "treasury_fiat_purchase", "status": "completed"}]
+
+
+@pytest.fixture()
+def till(rig, monkeypatch):
+    """The operator's ledger as its treasury route sees it: what was posted to it."""
+    st = rig(None, {"status": "completed"})
+    st.posts = []
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            st.posts.append((url, headers, json))
+            return SimpleNamespace(status_code=200, json=lambda: {"transaction_id": "tx-new"}, text="")
+
+        async def get(self, url, headers=None):
+            return SimpleNamespace(status_code=200, json=lambda: {"status": "completed"}, text="")
+    monkeypatch.setattr(fo.httpx, "AsyncClient", _Client)
+    st.client = _Client
+    return st
+
+
+def _operator_row():
+    return _routed(agent_did=BUYER, anonymous_flow=False, developer_id=None, mainframe_fiat_purchase_id="mf-1",
+                   status="processing", requested_developer_name=None, requested_agent_name=None)
+
+
+@pytest.mark.parametrize("rows,posts,tx", [(_paid_to(BUYER), 0, "tx-paid"), ([], 1, "tx-new"),
+                                           (_paid_to("did:theprotocol:the-operators-treasury"), 1, "tx-new")])
+def test_the_operator_pays_a_purchase_the_ledger_holds_no_payment_of(till, rows, posts, tx):
+    till.rows, p = rows, _operator_row()
+    asyncio.run(fo._operator_settle_routed_purchase(_Db(p), p, {}, source="test"))
+    assert (len(till.posts), p.status, p.avt_transfer_tx_id) == (posts, "completed", tx), (till.posts, p)
+
+
+def test_the_operator_pays_nothing_while_the_ledgers_rows_cannot_be_read(till):
+    till.rows, p = RuntimeError("no answer"), _operator_row()
+    with pytest.raises(fo.HTTPException) as e:
+        asyncio.run(fo._operator_settle_routed_purchase(_Db(p), p, {}, source="test"))
+    assert e.value.status_code == 503 and not till.posts and p.status == "processing", (e.value, till.posts, p.status)
+
+
+@pytest.mark.parametrize("rows,posts,tx", [(_paid_to(BUYER), 0, "tx-paid"), ([], 1, "tx-new")])
+def test_the_local_reconciler_asks_the_rows_and_sends_under_the_purchases_key(till, monkeypatch, rows, posts, tx):
+    from agentvault_registry.background_tasks import fiat_routed_local_reconciler as rec
+    till.rows, p = rows, _operator_row()
+    monkeypatch.setenv("MAINFRAME_PROXY_URL", "https://mainframe.example")
+    monkeypatch.setenv("FEDERATION_LICENSE_KEY", "licence")
+    monkeypatch.setattr(rec.peer_reader, "client", lambda *a, **k: till.client())
+
+    @contextlib.asynccontextmanager
+    async def context():
+        yield _Db(p)
+    monkeypatch.setattr(rec, "get_db_context", context)
+    monkeypatch.setattr(rec.httpx, "AsyncClient", till.client)
+    asyncio.run(rec.FiatRoutedLocalReconciler()._reconcile_one(p))
+    assert (len(till.posts), p.status, p.avt_transfer_tx_id) == (posts, "completed", tx), (till.posts, p)
+    assert all(h["Idempotency-Key"] == "fiat-routed-fp-0001" for _u, h, _b in till.posts), till.posts

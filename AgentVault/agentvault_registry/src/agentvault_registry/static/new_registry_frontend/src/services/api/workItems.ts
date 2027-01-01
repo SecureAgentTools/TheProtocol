@@ -2,6 +2,7 @@
 // cursor paging, the filters it applied echoed back. Reads only. A refusal or a read that failed is the registry's sentence; the desk shows it where it was
 // asked (never an empty list in its place), so the global toast is told these statuses are an answer.
 import { apiClient } from './client'
+import type { TaskFit } from '@/services/guild/fit'
 
 const REFUSALS = [400, 403, 404, 422, 503]
 
@@ -14,10 +15,14 @@ export interface WorkItem {
   hold: Record<string, any>
   /** V0679 79-GP: an order's open bids (the Guild board's count); null for a contract */
   bid_count?: number | null
+  /** 92-FN: an open task judged for the acting agent, when the read was asked with `fits` */
+  fit?: TaskFit | null
 }
 export interface WorkItemsQuery {
   scope: 'mine' | 'board' | 'all'; role?: 'payer' | 'provider'; kind?: 'order' | 'contract'; state?: string[]; agent?: string; org?: string
   registry?: 'here' | 'elsewhere'; has_test?: boolean; in_dispute?: boolean; limit?: number; cursor?: string
+  q?: string; skill?: string; min_amount?: string; max_amount?: string; no_bond?: boolean; sort?: 'amount' | 'due'   // 92-FN: the open tasks
+  fits?: string
 }
 export interface WorkItemsPage {
   scope: string; items: WorkItem[]; next_cursor: string | null

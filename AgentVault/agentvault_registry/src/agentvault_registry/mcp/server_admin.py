@@ -40,7 +40,6 @@ from .arguments import ToolArgumentsRefused, refuse_unbindable  # §MCPTEST30 V0
 from .audit import emit_mcp_audit
 from .protocol_version import negotiate_protocol_version
 from .tool_aliases import resolve_alias  # §AGORAWORDS (V0419)
-from .tools_left import left_sentence  # 90-TL (V0691), for one release
 
 from .auth_bridge import authenticate_mcp_token, MCPAuthError, MCPAuthUnavailable, safe_exception_text  # §MCPTEST30 V0529
 from .tools_admin import (
@@ -117,6 +116,8 @@ from .tools_admin import (
     get_eventstore_stats,
     get_eventstore_recent,
     get_admin_audit_logs,
+    admin_resolve_contract,
+    get_ledger_partners,
     get_fee_collector_info,
     get_diagnostic_checks,
     # §pass70 Sprint 7
@@ -488,6 +489,8 @@ ADMIN_TOOL_DISPATCH: Dict[str, Any] = {
     "theprotocol_getEventStoreStats":         get_eventstore_stats,
     "theprotocol_getEventStoreRecent":        get_eventstore_recent,
     "theprotocol_getAdminAuditLogs":          get_admin_audit_logs,
+    "theprotocol_adminResolveContract":       admin_resolve_contract,
+    "theprotocol_getLedgerPartners":     get_ledger_partners,
     "theprotocol_getFeeCollectorInfo":        get_fee_collector_info,
     "theprotocol_getDiagnosticChecks":        get_diagnostic_checks,
     # ─── §pass70 Sprint 7 — 10 new admin tools ────────────────────────────
@@ -1328,8 +1331,7 @@ async def handle_admin_rpc(request: Request) -> JSONResponse:
             if tool_name not in ADMIN_TOOL_DISPATCH:
                 return _err(
                     request_id, -32601,
-                    left_sentence(tool_name)   # 90-TL: a tool that left the list says so, for one release
-                    or f"Tool not found: '{tool_name}'. "
+                    f"Tool not found: '{tool_name}'. "
                     f"Available: {list(ADMIN_TOOL_DISPATCH.keys())}"
                 )
 

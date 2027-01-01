@@ -36,6 +36,8 @@ export interface ChatStreamHandlers {
   onPinsChanged?: (env: ChatEnvelope) => void
   /** V0652 (ac): a room's status board changed (`board` carries text, rev, updated_at, updated_by). */
   onBoardUpdate?: (env: { conversation_id: string; board: Record<string, any>; actor_name?: string }) => void
+  /** V0692 92-SP3: one of the viewer's own agents' sessions reported a new form (the owner's channel only). */
+  onSessionsChanged?: (data: any) => void
   /** Fired after a RECONNECT — pull /sync; the socket has no memory. */
   onResync?: () => void
 }
@@ -51,6 +53,7 @@ export function useChatStream(handlers: ChatStreamHandlers) {
   const onReact = (data: any) => { try { handlers.onReaction?.(data as ChatEnvelope) } catch { /* handler's problem */ } }
   const onPins = (data: any) => { try { handlers.onPinsChanged?.(data as ChatEnvelope) } catch { /* handler's problem */ } }
   const onBoard = (data: any) => { try { handlers.onBoardUpdate?.(data) } catch { /* handler's problem */ } }
+  const onSessions = (data: any) => { try { handlers.onSessionsChanged?.(data) } catch { /* handler's problem */ } }
   const onReconnected = () => { try { handlers.onResync?.() } catch { /* handler's problem */ } }
 
   ws.on('chat.message' as any, onMsg)
@@ -61,6 +64,7 @@ export function useChatStream(handlers: ChatStreamHandlers) {
   ws.on('chat.message_reaction' as any, onReact)
   ws.on('chat.pins_changed' as any, onPins)
   ws.on('chat.board_updated' as any, onBoard)
+  ws.on('sessions.changed' as any, onSessions)
   ws.on('reconnected' as any, onReconnected)
 
   // Best-effort: a failed connect degrades to polling via /sync — the views

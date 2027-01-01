@@ -95,6 +95,7 @@ import { lockOnlyTiers } from '@/services/stakingLocks'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
 import { usePocketLock } from '@/composables/usePocketLock'
 import { useI18n } from '@/composables/useI18n'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 import { typedAmount } from '@/services/money/typedAmount'
 import { useSheetNotice } from '@/composables/useNoticeFloor'
 
@@ -173,12 +174,13 @@ async function doStake() {
   try {
     if (lock.enabled.value && !(await lock.verify())) { msg.value = { ok: false, text: t('pocket.stake.bioFailedStake', 'Biometric confirmation failed — nothing locked.') }; return }
     if (!await ensureAgent()) { msg.value = { ok: false, text: t('pocket.stake.authFailed', 'Agent auth failed.') }; return }
-    await stakingApi.stake({ amount: String(stakeAmount.value), lockPeriod: lockPeriod.value })
+    const lockIt = { amount: String(stakeAmount.value), lockPeriod: lockPeriod.value }
+    await keptSend('staking.stake', JSON.stringify([auth.activeAgent?.did ?? '', lockIt.amount, lockIt.lockPeriod]), k => stakingApi.stake(lockIt, k))
     msg.value = { ok: true, text: tp('pocket.stake.stakedOk', 'Locked {amount} {ccy}.', { amount: stakeAmount.value, ccy: ccy.value }) }
     try { (navigator as any).vibrate?.([8, 40, 8]) } catch {}
     amount.value = ''
     await loadStats({ afterAction: true })
-  } catch (e: any) { msg.value = { ok: false, text: e?.response?.data?.detail || e?.message || t('pocket.stake.stakeFailed', 'Lock failed') } }
+  } catch (e: any) { msg.value = { ok: false, text: keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('pocket.stake.stakeFailed', 'Lock failed')) } }
   finally { busy.value = false }
 }
 
@@ -188,12 +190,12 @@ async function doUnstake(p: any) {
   try {
     if (lock.enabled.value && !(await lock.verify())) { msg.value = { ok: false, text: t('pocket.stake.bioFailed', 'Biometric confirmation failed.') }; return }
     if (!await ensureAgent()) { msg.value = { ok: false, text: t('pocket.stake.authFailed', 'Agent auth failed.') }; return }
-    await stakingApi.unstake(p.id, p.amount)
+    await keptSend('staking.unstake', JSON.stringify([auth.activeAgent?.did ?? '', p.id, p.amount]), k => stakingApi.unstake(p.id, p.amount, k))
     msg.value = { ok: true, text: t('pocket.stake.unstaked', 'Unlocked.') }
     await loadStats({ afterAction: true })
   } catch (e: any) {
     // per-position FIFO cooldown (~7d) surfaces as 403 — show it honestly
-    msg.value = { ok: false, text: e?.response?.data?.detail || e?.message || t('pocket.stake.unstakeFailed', 'Unlock failed (position may still be in its lock period)') }
+    msg.value = { ok: false, text: keptFailureText(e, t) ?? (e?.response?.data?.detail || e?.message || t('pocket.stake.unstakeFailed', 'Unlock failed (position may still be in its lock period)')) }
   } finally { busy.value = false }
 }
 

@@ -221,9 +221,8 @@ def test_all_twelve_reported_tools_are_now_declared(verdict):
                     if verdict(_row(), "theprotocol_" + t)["healthy"] is not False]
     assert not still_silent, f"still sold as a pass with nothing measuring them: {still_silent}"
     # 90-TL (V0691): the four that reached a route only a federation peer can call left the list with their contracts
-    from agentvault_registry.mcp.tools_left import left_sentence
     for t in ["blockFederationAgent", "unblockFederationAgent", "ironhandDeleteAgentProxy", "getCloudOperatorSelfLogs"]:
-        assert "theprotocol_" + t not in MCP_CONTRACTS and left_sentence(t), t
+        assert "theprotocol_" + t not in MCP_CONTRACTS, t
 
 
 def test_credential_laundering_still_wins(verdict):

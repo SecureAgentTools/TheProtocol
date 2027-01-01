@@ -40,7 +40,7 @@ import os
 import secrets
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
-from typing import Optional, List, Tuple, Set, Dict
+from typing import Any, Optional, List, Tuple, Set, Dict
 
 import hashlib
 import httpx
@@ -1493,6 +1493,15 @@ async def _create_operator_routed_checkout(
 # PB-2 — Operator-side routed-settle callback receiver
 # =============================================================================
 
+async def _routed_payment_booked(db: AsyncSession, purchase_id: str, target_agent_did: str) -> Optional[str]:
+    """The ledger's row of a routed purchase's payment to its buyer (its id), None when the ledger holds none. The ledger forgets
+    an Idempotency-Key after 24 hours and the purchase's reference stays on the row, so the rows are asked before every send.
+    Rows that cannot be read raise: nothing is sent blind."""
+    from ..services import escrow
+    rows = (await escrow.rows_under(db, [purchase_id])).get(purchase_id, [])
+    return next((str(r.get("transaction_id")) for r in rows if r.get("receiver") == target_agent_did), None)
+
+
 async def _operator_settle_routed_purchase(
     db: AsyncSession,
     fp: FiatPurchase,
@@ -1567,49 +1576,58 @@ async def _operator_settle_routed_purchase(
         await db.commit()
         raise HTTPException(500, "no target agent resolved")
 
+    # 92-UK2: what the ledger already booked for this purchase is not sent again
+    try:
+        tx_id = await _routed_payment_booked(db, fp.id, target_agent_did)
+    except Exception as exc:
+        logger.exception("[fiat-settle:%s] the ledger's rows could not be read for %s", source, fp.id)
+        raise HTTPException(503, "the ledger's rows could not be read; nothing was sent")
+
     # Fund local agent: local TEG treasury → buyer's agent.
     teg_url = os.getenv("TEG_API_BASE_URL") or os.getenv("PARTNER_TEG_URL") or "http://teg-layer:8080"
     teg_admin_key = os.getenv("TEG_ADMIN_API_KEY", "")
-    try:
-        async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
-            resp = await client.post(
-                f"{teg_url}/api/v1/admin/treasury/transfer",
-                headers={
-                    "Authorization": f"Bearer {teg_admin_key}",
-                    # deterministic per-purchase key → TEG treasury/transfer dedups; closes the
-                    # HTTP-callback vs fallback-reactor dual-fire double-mint
-                    "Idempotency-Key": f"fiat-routed-{fp.id}",
-                },
-                json={
-                    "target_agent_id": target_agent_did,
-                    "amount": str(fp.amount_avt),
-                    "reason": "fiat_purchase",
-                    "reference_id": fp.id,
-                },
-            )
-            if resp.status_code != 200:
-                fp.status = FiatPurchaseStatus.FAILED.value
-                fp.failure_reason = f"local_treasury_transfer_failed: {resp.status_code} {resp.text[:200]}"
-                await db.commit()
-                logger.error(
-                    "[fiat-settle:%s] local treasury transfer failed %s: %s",
-                    source, resp.status_code, resp.text[:300],
+    if tx_id is None:
+        try:
+            async with httpx.AsyncClient(timeout=15.0, verify=get_httpx_verify()) as client:
+                resp = await client.post(
+                    f"{teg_url}/api/v1/admin/treasury/transfer",
+                    headers={
+                        "Authorization": f"Bearer {teg_admin_key}",
+                        # deterministic per-purchase key → TEG treasury/transfer dedups; closes the
+                        # HTTP-callback vs fallback-reactor dual-fire double-mint
+                        "Idempotency-Key": f"fiat-routed-{fp.id}",
+                    },
+                    json={
+                        "target_agent_id": target_agent_did,
+                        "amount": str(fp.amount_avt),
+                        "reason": "fiat_purchase",
+                        "reference_id": fp.id,
+                    },
                 )
-                raise HTTPException(500, "local treasury transfer failed")
-            tx_data = resp.json()
-            tx_id = tx_data.get("transaction_id", "")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.exception("[fiat-settle:%s] local treasury transfer error", source)
-        fp.status = FiatPurchaseStatus.FAILED.value
-        fp.failure_reason = f"local_treasury_error: {str(exc)[:300]}"
-        await db.commit()
-        raise HTTPException(500, f"local treasury error: {exc}")
+                if resp.status_code != 200:
+                    fp.status = FiatPurchaseStatus.FAILED.value
+                    fp.failure_reason = f"local_treasury_transfer_failed: {resp.status_code} {resp.text[:200]}"
+                    await db.commit()
+                    logger.error(
+                        "[fiat-settle:%s] local treasury transfer failed %s: %s",
+                        source, resp.status_code, resp.text[:300],
+                    )
+                    raise HTTPException(500, "local treasury transfer failed")
+                tx_data = resp.json()
+                tx_id = tx_data.get("transaction_id", "")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.exception("[fiat-settle:%s] local treasury transfer error", source)
+            fp.status = FiatPurchaseStatus.FAILED.value
+            fp.failure_reason = f"local_treasury_error: {str(exc)[:300]}"
+            await db.commit()
+            raise HTTPException(500, f"local treasury error: {exc}")
 
     fp.avt_transfer_tx_id = tx_id
     fp.status = FiatPurchaseStatus.COMPLETED.value
     fp.completed_at = datetime.now(timezone.utc)
+    fp.failure_reason = None
     await db.commit()
 
     # §NOTIFV2 (2026-07-27): operator-routed settle path. Safe against double-notify because the
@@ -2248,6 +2266,31 @@ async def _handle_checkout_completed(event: ProviderEvent):
     await _credit_and_complete(purchase.id, provider=event.provider, event_id=event_id, session_id=session_id)
 
 
+async def _booked_credit(db: AsyncSession, purchase: "FiatPurchase", target_agent_did: str) -> Optional[Dict[str, Any]]:
+    """What the ledger already booked for this purchase, in the words the waterfall answers in; None: nothing, so send.
+
+    The TEG forgets an Idempotency-Key after 24 hours and the purchase's reference stays on the row, so every try asks the
+    rows first. A part booked a moment ago may belong to a try that is still sending its rest: raises, and the credit stays
+    owed. Rows that cannot be read raise too: nothing is sent blind."""
+    from ..services import escrow, reward_funding
+    from .achievements import _the_first_try_may_still_run
+
+    ref = f"fiat-{purchase.id}"
+    rows = (await escrow.rows_under(db, [ref])).get(ref, [])
+    if not rows:
+        return None
+    moved, whole = sum((Decimal(str(r["amount"])) for r in rows), Decimal(0)), Decimal(str(purchase.amount_avt))
+    if moved < whole and _the_first_try_may_still_run(rows):
+        raise RuntimeError("a part of this credit was booked a moment ago and its rest may still be on the way")
+    for row in rows:                                    # a credit whose answer got lost has no history line yet
+        source = str(row.get("attached_message") or "").partition("|via:")[2]
+        await reward_funding._emit_leg_events(target_agent_did, "fiat_purchase", [
+            {"transaction_id": row.get("transaction_id"), "source_did": row.get("sender"),
+             "source": source if source in ("treasury", "fee_collector") else "?", "amount": row.get("amount")}])
+    return {"status": "completed" if moved >= whole else "partial", "funded_amount": str(moved),
+            "shortfall": str(max(whole - moved, Decimal(0))), "first_transaction_id": rows[0].get("transaction_id")}
+
+
 async def _credit_and_complete(
     purchase_id: str, *, provider: str, event_id: Optional[str], session_id: Optional[str],
 ) -> Optional[str]:
@@ -2296,14 +2339,16 @@ async def _credit_and_complete(
         purchase.credit_next_attempt_at = datetime.now(timezone.utc) + timedelta(seconds=300)
         await db.commit()
         try:
-            res = await fund_reward_via_waterfall(
-                db,
-                target_agent_did=target_agent_did,
-                amount=purchase.amount_avt,
-                reason="fiat_purchase",
-                reference_id=f"fiat-{purchase.id}",
-                idempotency_key=f"fiat-credit-{purchase.id}",
-            )
+            res = await _booked_credit(db, purchase, target_agent_did)
+            if res is None:
+                res = await fund_reward_via_waterfall(
+                    db,
+                    target_agent_did=target_agent_did,
+                    amount=purchase.amount_avt,
+                    reason="fiat_purchase",
+                    reference_id=f"fiat-{purchase.id}",
+                    idempotency_key=f"fiat-credit-{purchase.id}",
+                )
         except Exception as exc:  # noqa: BLE001 — TEGClientError (the gate's refusal among them) and the connection class
             why = "ledger_unavailable" if refusal_from_error(exc) is not None else "teg_error"
             purchase.credit_attempts = (purchase.credit_attempts or 0) + 1
@@ -2641,6 +2686,14 @@ async def _handle_routed_settle(event: ProviderEvent):
             )
             return
 
+        # 92-UK2: a finished or refunded purchase is settled. The provider's own event may come after an administrator's replay
+        # (it tries for days), and nothing of the settlement runs a second time
+        if (purchase.status in (FiatPurchaseStatus.COMPLETED.value, FiatPurchaseStatus.REFUNDED.value)
+                or purchase.refunded_at is not None):
+            logger.info("[fiat-routed] %s webhook %s: purchase %s is already settled (%s)",
+                        event.provider, event_id, purchase.id, purchase.status)
+            return
+
         # Lock event_id NOW (idempotency anchor). Dual-write old + new columns
         # during 30-day expand-contract transition.
         purchase.payment_provider = event.provider
@@ -2653,6 +2706,10 @@ async def _handle_routed_settle(event: ProviderEvent):
         purchase.status = FiatPurchaseStatus.PROCESSING.value
         await db.commit()
 
+        # the units have left, or may have: from here on no refusal refunds the payment
+        sent_before = (str(purchase.failure_reason or "").startswith(UNCERTAIN_FUND_PREFIXES)
+                       or bool(purchase.cross_teg_correlation_id))
+
         # Pre-flight: target peer must still be ACTIVE + license active.
         peer_q = await db.execute(
             select(models.PeerRegistry).where(
@@ -2661,6 +2718,10 @@ async def _handle_routed_settle(event: ProviderEvent):
             )
         )
         peer = peer_q.scalar_one_or_none()
+        if peer is None and sent_before:
+            logger.error("[fiat-routed] purchase %s: partner '%s' not ACTIVE and an earlier send may have landed: left "
+                         "PROCESSING, no refund", purchase.id, purchase.target_operator_registry_name)
+            return
         if peer is None:
             logger.warning(
                 "[fiat-routed] target peer '%s' not ACTIVE — refunding Stripe",
@@ -2711,11 +2772,12 @@ async def _handle_routed_settle(event: ProviderEvent):
                 current_admin=commander,
             )
             purchase.cross_teg_correlation_id = cross_result.get("correlation_id") or purchase.id
+            purchase.failure_reason = None          # the send is known now: what an earlier try left unsure is settled
             await db.commit()
         except HTTPException as http_exc:
             # 4xx on a FIRST attempt (409 excepted) → deterministic failure → auto-refund
             # 5xx (502/503), a 409, or any failure of a replay that resumes an uncertain send → leave PROCESSING
-            _resumed = str(purchase.failure_reason or "").startswith(UNCERTAIN_FUND_PREFIXES)
+            _resumed = sent_before
             if cross_teg_fund_failure_is_final(http_exc.status_code, _resumed):
                 logger.warning(
                     "[fiat-routed] cross-teg-fund 4xx %s — auto-refunding: %s",
@@ -2791,6 +2853,7 @@ async def _handle_routed_settle(event: ProviderEvent):
             purchase.status = FiatPurchaseStatus.COMPLETED.value
             purchase.completed_at = datetime.now(timezone.utc)
             purchase.operator_callback_last_error = None
+            purchase.failure_reason = None          # what an earlier try left unsure is settled
             logger.info(
                 "[fiat-routed] purchase %s COMPLETED — callback ACK from operator %s",
                 purchase.id, purchase.target_operator_did,
@@ -6314,7 +6377,9 @@ async def admin_replay_purchase(
       • Anonymous flow where Developer/Agent creation crashed
       • Stripe webhook never arrived (Commander observed payment elsewhere)
 
-    Refuses to replay rows already in `completed` or `refunded` state.
+    Refuses to replay rows already in `completed` or `refunded` state, a refunded payment, and a purchase that is being
+    credited right now. A routed purchase takes the routed path (on the mainframe only), under the same send. What the
+    ledger already booked for a purchase is not sent again.
     """
     p = await db.get(FiatPurchase, purchase_id)
     if not p:
@@ -6326,9 +6391,24 @@ async def admin_replay_purchase(
             f"Cannot replay — purchase already {p.status}. Use refund flow instead.",
         )
 
+    if p.refunded_at is not None:
+        raise HTTPException(400, "Cannot replay: the payment was refunded.")
+    if p.routed and p.target_operator_registry_name == _operator_registry_self_name():
+        raise HTTPException(400, "A routed purchase is settled by the mainframe: replay it there.")
+    if (p.failure_reason == "credit_owed: in_flight" and p.credit_next_attempt_at
+            and p.credit_next_attempt_at > datetime.now(timezone.utc)):
+        raise HTTPException(409, "This purchase is being credited now. Try again in a few minutes.")
+
     # Reset state for replay
-    p.status = FiatPurchaseStatus.PENDING.value
-    p.failure_reason = None
+    if p.routed:
+        # its send carries the purchase id, so the ledger sends it once. A send that may have left stays marked as such:
+        # then no refusal of this try refunds the payment
+        if (p.status == FiatPurchaseStatus.PROCESSING.value
+                and not str(p.failure_reason or "").startswith(UNCERTAIN_FUND_PREFIXES)):
+            p.failure_reason = "cross_teg_fund_uncertain: replayed by an administrator"
+    else:
+        p.status = FiatPurchaseStatus.PENDING.value
+        p.failure_reason = None
     p.stripe_event_id = None
     await db.commit()
 
@@ -6359,6 +6439,8 @@ async def admin_replay_purchase(
             "agent_did": p.agent_did or "",
             "anonymous_flow": "true" if p.anonymous_flow else "false",
             "tier_label": p.tier_label,
+            **({"operator_did": p.target_operator_did or "", "operator_registry_name": p.target_operator_registry_name or ""}
+               if p.routed else {}),
         },
         customer_email=p.customer_email,
         raw=synthetic_raw,
@@ -6366,7 +6448,7 @@ async def admin_replay_purchase(
 
     # Run inline so the admin sees the result immediately
     try:
-        await _handle_checkout_completed(synthetic_event)
+        await (_handle_routed_settle if p.routed else _handle_checkout_completed)(synthetic_event)
     except Exception as exc:
         logger.exception("[fiat] manual replay failed for %s", p.id)
         raise HTTPException(500, f"Replay failed: {exc}")

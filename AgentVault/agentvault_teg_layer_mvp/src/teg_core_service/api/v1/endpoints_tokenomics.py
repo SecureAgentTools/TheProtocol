@@ -33,13 +33,14 @@ _agent_did_header = APIKeyHeader(
     description="Agent DID for the principal whose tokens are being moved.",
     auto_error=False,
 )
-from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND
+from starlette.status import HTTP_400_BAD_REQUEST, HTTP_403_FORBIDDEN, HTTP_404_NOT_FOUND, HTTP_409_CONFLICT
 
 from ...api.auth import get_current_agent
+from ...core import move_ids  # V0692 92-CN: from the COMMIT on, never a refusal
 from ...core.config import get_settings
 from ...core.error_handling import TEGException, ErrorCode
 from ...database.db_session import get_db
-from ...database.row_locks import lock_profile, releases_locks
+from ...database.row_locks import lock_profile, read_again, releases_locks
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionStatus
 # from ...database.crud import AgentCRUD  # Not needed for this implementation
 from pydantic import BaseModel, Field
@@ -60,11 +61,36 @@ class TokenBalanceResponse(BaseModel):
     total_balance: Decimal = Field(..., description="Total balance (available + locked)")
 
 
+NUMBER_WORDS = ("The caller's own number for this move (the row's id). The ledger makes it once: asked again, it answers from "
+                "the move's row and moves nothing. 409 when the number stands for another move.")
+
+
+def made_before(db: Session, transaction_id: str, kind: str, agent_did: str,
+                amount: Optional[Decimal]) -> Optional[TEGTransaction]:
+    """92-UK2: the row of the move a caller numbered `transaction_id`, or None when it was not made. A row lasts for good,
+    so this holds for as long as the ledger does. Call it under the lock of the agent's profile, before the balance check:
+    a repeat finds the balance the first one left. 409 when the number stands for another kind, agent or amount; the
+    amount that was moved is told only to a repeat for the same agent and kind."""
+    row = db.get(TEGTransaction, transaction_id)
+    if row is None:
+        return None
+    owner = row.sender_agent_id if kind in ("lock", "stake") else row.receiver_agent_id
+    if row.transaction_type != kind or owner != agent_did:
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail={
+            "error": "number_used", "message": "This number stands for another move: nothing was moved"})
+    if amount is not None and Decimal(row.amount) != Decimal(amount):
+        raise HTTPException(status_code=HTTP_409_CONFLICT, detail={
+            "error": "number_used", "amount": format(Decimal(row.amount).normalize(), "f"),
+            "message": "This number has already moved another amount: nothing was moved now"})
+    return row
+
+
 class TokenLockRequest(BaseModel):
     """Request to lock tokens"""
     agent_did: str = Field(..., description="DID of the agent whose tokens to lock")
     amount: Decimal = Field(..., gt=0, description="Amount to lock")
     purpose: str = Field(default="staking", description="Purpose of locking (e.g., staking, escrow)")
+    transaction_id: Optional[str] = Field(default=None, min_length=1, max_length=36, description=NUMBER_WORDS)
 
 
 class TokenLockResponse(BaseModel):
@@ -83,6 +109,7 @@ class TokenUnlockRequest(BaseModel):
     agent_did: str = Field(..., description="DID of the agent whose tokens to unlock")
     amount: Decimal = Field(..., gt=0, description="Amount to unlock")
     purpose: str = Field(default="unstaking", description="Purpose of unlocking")
+    transaction_id: Optional[str] = Field(default=None, min_length=1, max_length=36, description=NUMBER_WORDS)
 
 
 class TokenUnlockResponse(BaseModel):
@@ -295,7 +322,15 @@ async def lock_tokens(
         db.add(agent)
         db.commit()
         agent = lock_profile(db, request.agent_did)
-    
+
+    if request.transaction_id:
+        made = made_before(db, request.transaction_id, "lock", request.agent_did, request.amount)
+        if made is not None:
+            return TokenLockResponse(
+                transaction_id=made.transaction_id, agent_id=request.agent_did, amount=made.amount, locked=True,
+                new_available_balance=agent.token_balance,
+                new_locked_balance=getattr(agent, "locked_balance", None) or Decimal("0"), timestamp=made.timestamp)
+
     # Check sufficient available balance
     if agent.token_balance < request.amount:
         raise HTTPException(
@@ -304,7 +339,7 @@ async def lock_tokens(
         )
     
     # Create transaction ID (without prefix to fit in VARCHAR(36) column)
-    transaction_id = str(uuid4())
+    transaction_id = request.transaction_id or str(uuid4())
     
     try:
         # §pass77 Phase B: tag the staking lock so it is distinguishable from
@@ -336,6 +371,7 @@ async def lock_tokens(
         db.add(transaction)
         
         # Commit changes
+        move_ids.watch_commit(db)
         db.commit()
         db.refresh(agent)
         
@@ -354,10 +390,28 @@ async def lock_tokens(
     except Exception as e:
         db.rollback()
         logger.error(f"Failed to lock tokens: {str(e)}")
+        if move_ids.commit_sent(db):
+            row, held = _committed(db, transaction_id, request.agent_did)
+            return TokenLockResponse(
+                transaction_id=transaction_id, agent_id=request.agent_did, amount=row["amount"], locked=True,
+                new_available_balance=held.token_balance, new_locked_balance=held.locked_balance,
+                timestamp=row["timestamp"])
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=f"Failed to lock units: {str(e)}"
         )
+
+
+def _committed(db: Session, transaction_id: str, agent_did: str):
+    """92-CN: the move's COMMIT was sent. (its row, the account now) when the move stands; else 503: never a refusal."""
+    try:
+        row = move_ids.row_of(db, transaction_id)
+        if row is not None and row["status"] == TransactionStatus.COMPLETED.value:
+            held = read_again(db, db.query(AgentTEGProfile).filter(AgentTEGProfile.agent_id == agent_did)).one()
+            return row, held
+    except Exception as unread:  # noqa: BLE001
+        logger.error(f"The row of move {transaction_id} cannot be read: {type(unread).__name__}: {unread}")
+    raise move_ids.NotKnown(transaction_id)
 
 
 @router.post(
@@ -416,6 +470,14 @@ async def unlock_tokens(
             detail="Agent not found"
         )
     
+    if request.transaction_id:
+        made = made_before(db, request.transaction_id, "unlock", request.agent_did, request.amount)
+        if made is not None:
+            return TokenUnlockResponse(
+                transaction_id=made.transaction_id, agent_id=request.agent_did, amount=made.amount, unlocked=True,
+                new_available_balance=agent.token_balance,
+                new_locked_balance=getattr(agent, "locked_balance", None) or Decimal("0"), timestamp=made.timestamp)
+
     # Check sufficient locked balance
     locked_balance = getattr(agent, 'locked_balance', Decimal("0"))
     if locked_balance < request.amount:
@@ -425,7 +487,7 @@ async def unlock_tokens(
         )
     
     # Create transaction ID (without prefix to fit in VARCHAR(36) column)
-    transaction_id = str(uuid4())
+    transaction_id = request.transaction_id or str(uuid4())
     
     try:
         # §pass77 Phase B: tag the staking unlock (unstake).
@@ -454,6 +516,7 @@ async def unlock_tokens(
         db.add(transaction)
         
         # Commit changes
+        move_ids.watch_commit(db)
         db.commit()
         db.refresh(agent)
         
@@ -472,6 +535,12 @@ async def unlock_tokens(
     except Exception as e:
         db.rollback()
         logger.error(f"Failed to unlock tokens: {str(e)}")
+        if move_ids.commit_sent(db):
+            row, held = _committed(db, transaction_id, request.agent_did)
+            return TokenUnlockResponse(
+                transaction_id=transaction_id, agent_id=request.agent_did, amount=row["amount"], unlocked=True,
+                new_available_balance=held.token_balance, new_locked_balance=held.locked_balance,
+                timestamp=row["timestamp"])
         raise HTTPException(
             status_code=HTTP_400_BAD_REQUEST,
             detail=f"Failed to unlock units: {str(e)}"

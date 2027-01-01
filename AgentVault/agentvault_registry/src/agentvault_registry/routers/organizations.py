@@ -3936,7 +3936,8 @@ async def get_org_statement(
         from agentvault_registry.core.csv_text import text_cell
         buf = _io.StringIO()
         columns = ["at", "source", "kind", "amount", "currency", "counterparty",
-                   "memo", "ref", "actor", "state", "counterparty_name", "registry"]
+                   "memo", "ref", "actor", "state", "counterparty_name", "registry",
+                   "via", "sent_amount", "sent_currency", "rate"]
         w = _csv.DictWriter(buf, fieldnames=columns)
         w.writeheader()
         for r in rows:

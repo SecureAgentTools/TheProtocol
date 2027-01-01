@@ -366,6 +366,8 @@ import ReadFailedNotice from '@/components/common/ReadFailedNotice.vue'
 import ConfirmActionModal from '@/components/common/ConfirmActionModal.vue'
 import StepUpConfirm from '@/components/membership/StepUpConfirm.vue'
 import { useRegistryConfig } from '@/composables/useRegistryConfig'
+import { useI18n } from '@/composables/useI18n'
+import { keptFailureText, keptSend } from '@/services/money/keptSend'
 import { enforcementAdmin, newFundsHoldActId, type SlashPreview, type EnforcementStatus, type PendingAction, type ResolvedPolicy,
          type AgentFundsHolds, type FundsHold, type FundsHoldContext, type FundsHoldPlace, type FundsHoldProof } from '@/services/api/enforcementAdmin'
 import { readPendingPage } from '@/services/api/enforcementPendingPage'
@@ -405,6 +407,7 @@ const resolved = ref<ResolvedPolicy | null>(null)
 type Kind = 'slash' | 'offense' | 'pause' | 'resume' | 'suspend' | 'reinstate' | 'savePolicy' | 'approve' | 'rejectPending'
 const confirmKind = ref<Kind | null>(null)
 
+const { t } = useI18n()
 const { config: enfRegistryCfg } = useRegistryConfig()
 // since 2026-10-25 staking no longer exists in the way it did: the payout lever shows where payouts on locks run
 const stakingRewardsOn = computed(() => enfRegistryCfg.value.staking_rewards_enabled === true)
@@ -577,19 +580,28 @@ async function onConfirm(reason: string) {
   busy.value = true
   try {
     switch (kind) {
-      case 'slash':
-        await enforcementAdmin.slashStake(did.value, slashAmount.value as number, reason)
-        note(true, `slashed ${slashAmount.value} from ${did.value}`)
+      case 'slash': {
+        const who = did.value, sum = slashAmount.value as number
+        const confirmed = (a: { slash_error?: unknown; slash_unknown?: unknown } | undefined) => !a?.slash_error && !a?.slash_unknown
+        const answer = await keptSend('enforcement.slash', JSON.stringify([who, sum, reason]),
+          k => enforcementAdmin.slashStake(who, sum, reason, k), confirmed)
+        if (!confirmed(answer)) {
+          note(false, t('keptKey.unconfirmed', 'The slash is recorded, but a move of units is not confirmed. Pressing the button again asks once more with the same request, which never takes twice.'))
+          break
+        }
+        note(true, `slashed ${sum} from ${who}`)
         slashPreview.value = null; slashAmount.value = ''
         break
-      case 'offense':
-        await enforcementAdmin.recordOffense(did.value, {
-          offense_type: offenseType.value, severity: offenseSeverity.value,
-          ...(offenseRef.value ? { reference: offenseRef.value } : {}),
-        })
-        note(true, `offense recorded against ${did.value}`)
+      }
+      case 'offense': {
+        // 92-UK: a second offense may slash again, so the press after a lost answer asks with the same key
+        const who = did.value
+        const offense = { offense_type: offenseType.value, severity: offenseSeverity.value, ...(offenseRef.value ? { reference: offenseRef.value } : {}) }
+        await keptSend('enforcement.offense', JSON.stringify([who, offense]), k => enforcementAdmin.recordOffense(who, offense, k))
+        note(true, `offense recorded against ${who}`)
         offenseRef.value = ''
         break
+      }
       case 'pause':
         await enforcementAdmin.pauseRewards(did.value, pauseDays.value, reason)
         note(true, `payouts paused ${pauseDays.value}d for ${did.value}`)
@@ -628,7 +640,7 @@ async function onConfirm(reason: string) {
   } catch (e) {
     // V0683 83-FF: a slash decision's refusal (stopped, steps made, a conflict) answers in `message`; the queue is read
     // again so it shows what the slash already made
-    note(false, kind === 'approve' || kind === 'rejectPending' ? holdErrText(e) : errText(e))
+    note(false, keptFailureText(e, t) ?? (kind === 'approve' || kind === 'rejectPending' ? holdErrText(e) : errText(e)))
     confirmKind.value = null
     if (kind === 'approve' || kind === 'rejectPending') void loadPending()
   } finally {

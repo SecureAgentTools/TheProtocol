@@ -10,7 +10,8 @@ Provides admin-facing endpoints for managing developer accounts:
   POST   /api/v1/admin/developers/{id}/disable-2fa        — Emergency 2FA unlock
   POST   /api/v1/admin/developers/{id}/force-email-verify — Manual email verify
   POST   /api/v1/admin/developers/{id}/revoke-api-keys    — Invalidate all keys
-  DELETE /api/v1/admin/developers/{id}                    — Soft-delete
+  DELETE /api/v1/admin/developers/{id}                    — Soft-delete (sign-ins end, the data stays)
+  POST   /api/v1/admin/developers/{id}/anonymize          — Anonymize on the person's own request
   GET    /api/v1/admin/developers/{id}/activity           — EventStore activity
 
 All endpoints gate on granular admin flags via require_admin_flag(...):
@@ -139,6 +140,7 @@ def _to_admin_read(dev: models.Developer, agent_count: int = 0) -> schemas.Devel
         last_login_at=dev.last_login_at,
         created_at=dev.created_at,
         deleted_at=getattr(dev, "deleted_at", None),
+        deletion_status=getattr(dev, "deletion_status", None),
         suspended_at=getattr(dev, "suspended_at", None),
         suspended_reason=getattr(dev, "suspended_reason", None),
         admin_treasury=bool(getattr(dev, "admin_treasury", False)),
@@ -909,7 +911,7 @@ async def gift_provisioning(
 @router.delete(
     "/{developer_id}",
     response_model=schemas.DeveloperAdminActionResponse,
-    summary="Soft-delete developer (PII scrub, row retained)",
+    summary="Close a developer account: every sign-in ends; name, address, profile and chat lines stay",
 )
 async def delete_developer(
     developer_id: int,
@@ -917,6 +919,11 @@ async def delete_developer(
     db: AsyncSession = Depends(get_db),
     admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
 ) -> schemas.DeveloperAdminActionResponse:
+    """
+    Closes a developer account: it can sign in no more, its API keys end and its agent cards are no longer listed. The
+    name, the address, the profile and the lines in chat rooms stay, so this is not an erasure. For a person who asked in
+    writing to be erased there is POST /admin/developers/{developer_id}/anonymize.
+    """
     dev = await _load_developer(db, developer_id)
 
     if dev.id == admin.id:
@@ -931,7 +938,7 @@ async def delete_developer(
     now = datetime.now(timezone.utc)
     original_email = dev.email
 
-    # PII scrub — retain row for audit
+    # the ways to sign in go; the rest of the row stays (an erasure is the act below, on the person's own request)
     dev.deleted_at = now
     dev.is_suspended = True  # belt-and-suspenders: blocks login immediately
     dev.suspended_at = dev.suspended_at or now
@@ -1030,6 +1037,87 @@ async def delete_developer(
                  f"— they stay fetchable by DID but stop being offered. Their agents are now "
                  f"orphaned (visible at /admin/agents/orphans)."),
     )
+
+
+# ---------------------------------------------------------------------------
+# POST /{id}/anonymize  (92-CN point 11)
+# ---------------------------------------------------------------------------
+
+@router.post(
+    "/{developer_id}/anonymize",
+    response_model=schemas.DeveloperAdminActionResponse,
+    summary="Anonymize an account on the person's own request (at once or after the cooling-off)",
+)
+async def anonymize_on_request(
+    developer_id: int,
+    body: schemas.DeveloperAnonymizeRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: models.Developer = Security(security.require_admin_flag("admin_platform")),
+) -> schemas.DeveloperAdminActionResponse:
+    """
+    For a person who asked in writing to have their account erased. It does what the account's own "delete my account"
+    does: name, address and profile go, API keys and webhooks are deleted, the agents are revoked and their cards
+    redacted, and the lines in chat rooms are taken back afterwards. The account's number, the financial records, the log
+    and the reason of an earlier delete stay. The address becomes free for a new account. An account already closed by
+    the delete can be anonymized too. Without at_once the anonymization runs after the cooling-off and the person is told
+    by mail; an account that can still sign in can cancel it until then.
+
+    \f
+    92-CN point 11. The same function the deletion worker runs (account_deletion.anonymize_developer) and the same
+    refusals as the person's own request. The reason is kept with the act in the log.
+    """
+    from agentvault_registry.routers import account_deletion as erasure
+    dev = await _load_developer(db, developer_id)
+
+    if dev.id == admin.id:
+        raise HTTPException(400, "Cannot anonymize yourself here; use your own account's deletion")
+    if dev.is_admin:
+        raise HTTPException(400, "Cannot anonymize admin accounts via this endpoint")
+    if dev.deletion_status == erasure.DELETION_STATUS_ANONYMIZED:
+        raise HTTPException(400, "Developer is already anonymized")
+    if str(body.confirm_email).lower() != dev.email.lower():
+        raise HTTPException(400, "confirm_email does not match target developer's email")
+    if dev.deletion_status == erasure.DELETION_STATUS_PENDING and not body.at_once:
+        raise HTTPException(409, "The account is already scheduled for anonymization; nothing was changed")
+
+    if await erasure._has_pending_fiat_purchase(db, dev.id):
+        raise HTTPException(409, "The account has a purchase still waiting for its payment confirmation; try again when it is through")
+    if await erasure._has_active_dispute(db, dev.id):
+        raise HTTPException(409, "An agent of the account is in an open dispute; it is resolved first")
+    owned = await erasure._owned_organizations(db, dev.id)
+    if owned:
+        raise HTTPException(409, "The account owns " + ", ".join(f"{name} ({slug})" for _id, name, slug in owned[:10])
+                            + (f" and {len(owned) - 10} more organizations" if len(owned) > 10 else "")
+                            + "; each is handed over or closed first")
+    if await erasure._is_federation_operator_with_downstream(db, dev):
+        raise HTTPException(409, "The account is a federation operator with active peer registries")
+    await erasure._deletion_waits_for_holds(db, dev.id, "account_deletion_by_admin")
+    # the row is held from here to the commit: a second call, or the deletion worker, waits and then finds it done, so the
+    # account is drained once
+    await db.refresh(dev, with_for_update={"key_share": True})
+    if dev.deletion_status == erasure.DELETION_STATUS_ANONYMIZED:
+        raise HTTPException(400, "Developer is already anonymized")
+    if dev.deletion_status == erasure.DELETION_STATUS_PENDING and not body.at_once:
+        raise HTTPException(409, "The account is already scheduled for anonymization; nothing was changed")
+
+    audit_id = act_words.keep(db, action="developer.anonymize_on_request", actor=act_words.administrator(admin),
+                              target_type="developer", target_id=developer_id, words={"reason": body.reason},
+                              severity="warning", at_once=body.at_once)
+    if not body.at_once:
+        when = await erasure.schedule_deletion(db, dev, reason=body.reason, by_admin=admin.id)    # commits the log row too
+        return schemas.DeveloperAdminActionResponse(
+            developer_id=developer_id, action="anonymize", status=erasure.DELETION_STATUS_PENDING,
+            message=f"The account will be anonymized after {when.strftime('%B %d, %Y %H:%M UTC')}. The person was told by mail.")
+
+    report = await erasure.anonymize_developer(db, dev, actor_email_for_audit=f"administrator {admin.id}")
+    from agentvault_registry.services.repo_accounts import enqueue_in
+    await enqueue_in(db, developer_id, "close", f"developer_anonymized on request by admin {admin.id}")
+    await db.commit()
+    logger.warning("[AdminDevelopers] Developer %s anonymized on request by admin %s (audit %s)", developer_id, admin.id, audit_id)
+    return schemas.DeveloperAdminActionResponse(
+        developer_id=developer_id, action="anonymize", status=erasure.DELETION_STATUS_ANONYMIZED,
+        message=(f"The account is anonymized. {report.get('agents_revoked', 0)} agent(s) revoked, "
+                 f"{report.get('cards_redacted', 0)} card(s) redacted."))
 
 
 # ---------------------------------------------------------------------------

@@ -440,7 +440,7 @@ async def lifecycle_admin_id_lookups(rpc: RpcCall, parse: ParseResult,
 
 
 # 90-TL (V0691): the four admin tools on routes that take only a federation peer's identity, said by design here
-# since V0641, left the list with their rows (mcp/tools_left.py)
+# since V0641, left the list with their rows (tests/test_mcp_tools_left_90tl.py)
 
 
 _SNAPSHOT = "theprotocol_triggerProjectionSnapshot"

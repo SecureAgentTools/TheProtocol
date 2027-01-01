@@ -1200,3 +1200,23 @@ async def run_kept(
     else:
         await _settled(attempt.keep_answer(answer))
     return answer
+
+
+async def run_once(scope: str, idempotency_key: Optional[str], body: dict, *, principal: str,
+                   run: Callable[["IdempotentAttempt"], Awaitable[Any]],
+                   error_moved_nothing: Callable[[int, Any], bool] = lambda _status, _detail: False,
+                   answer_not_kept: Callable[[Any], bool] = lambda _answer: False,
+                   response=None) -> Any:
+    """One act of one caller under its Idempotency-Key: a repeat answers the first result and runs nothing. Without a
+    key the act just runs. `run(attempt)` calls attempt.mark_dispatched() right before the act leaves or commits, and
+    sets attempt.dispatched back to False where it knows that nothing moved. An error before that gives the key back;
+    after it the error is kept, unless error_moved_nothing(status, detail). A route whose ledger keeps the key itself
+    never marks: asking the ledger again under the same key is safe. answer_not_kept(answer): an answer that is not the
+    act's last word (held, or a move not confirmed) gives the key back, so a repeat asks again; only for an act that
+    holds the key itself."""
+    attempt = await begin_attempt(scope, idempotency_key, body, principal=principal)
+    if attempt.replay is not None:
+        mark_replayed(response)
+        return attempt.replay
+    return await run_kept(attempt, lambda: run(attempt), error_moved_nothing=error_moved_nothing,
+                          answer_moved_nothing=answer_not_kept)

@@ -201,3 +201,8 @@ onBeforeUnmount(() => {
 .ocs-empty-t { font-size: .95rem; font-weight: 600; margin: 4px 0 0; }
 .ocs-empty-s { font-size: .8rem; margin: 0; max-width: 34ch; }
 </style>
+
+<!-- V0692 92-SP4: the sessions opened wide take the list's room too. Read from the thread itself, not passed around. -->
+<style>
+.ocs:has(.ost--wide) > .ocs-list, .ocs:has(.ost--wide) > .ocs-rail { display: none; }
+</style>

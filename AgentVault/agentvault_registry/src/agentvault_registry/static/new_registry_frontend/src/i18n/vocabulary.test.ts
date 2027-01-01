@@ -52,6 +52,10 @@ const KEPT: string[] = [
   'tutorial.topics.bootstrap-token.', 'agentDetails.delegatedNote', 'cockpit.ch.noNotes', 'mcpTester.probes.token_scope.',
   // V0683 83-PB: a compute card's metering unit, the text unit a model reads and writes (a declared count, not value)
   'computeCard.unit.token',
+  // V0692 92-SP3: what a session of the owner's agents used, counted in the text units its model reads and writes (not value)
+  'ourstate.sessions.foot',
+  // V0692 92-SP4: the same count opened wide, as the switch "What it weighs | Tokens" and over the table
+  'ourstate.sessions.tokens', 'ourstate.sessions.usedTokens',
   // the translation backlog: the English is right, an older translation still spells the formula's fields as words
   'missionControl.cards.supplyInvariantHint',
 ]
@@ -174,6 +178,8 @@ const SOURCE_CEILING: Record<string, number> = {
   'components/myagents/PaymentTokensPanel.vue': 1,
   'components/operator/OPAccountTab.vue': 1,
   'components/organizations/AgentAuthorityPanel.vue': 2,
+  // V0692 92-SP4: "Tokens" and "{n} tokens", the text units the sessions' models read and write (not value)
+  'components/ourstate/SessionsUsage.vue': 2,
   'components/staking/CrossRegistryTransfer.vue': 1,
   'composables/useTutorialRegistry.ts': 1,
   'services/auth.ts': 1,

@@ -272,3 +272,11 @@ export function readRefusal(e: any): Refused {
   }
   return { state: 'words', words: words || String(e?.message || '') }
 }
+
+/** The most this person may set aside at once from an organization's treasury ('' = no limit of their own). */
+export function procurementCap(settings: Record<string, any> | null | undefined, userId: unknown): string {
+  const own = settings?.procurement_limits && typeof settings.procurement_limits === 'object' ? settings.procurement_limits : {}
+  const raw = String(userId ?? '') in own ? own[String(userId)] : settings?.procurement_limit_default
+  const v = Number(raw)
+  return v > 0 ? String(raw) : ''
+}

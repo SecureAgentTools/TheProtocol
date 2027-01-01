@@ -33,8 +33,8 @@ const ROWS = [
   arrived('a5', null),                                          // an older ledger
 ]
 
-async function statement() {
-  h.getTransactions.mockResolvedValue({ transactions: ROWS, total: ROWS.length })
+async function statement(rows: unknown[] = ROWS) {
+  h.getTransactions.mockResolvedValue({ transactions: rows, total: rows.length })
   h.getBalance.mockResolvedValue({ balance: '200' })
   const w = mount(StatementPanel, { props: { agentDid: ME, hasAgentToken: true }, global: { stubs: { RouterLink: RouterLinkStub } } })
   await w.find('.st-header').trigger('click')
@@ -88,10 +88,47 @@ describe('the statement says who paid', () => {
     const { w } = await party()
     await w.find('[aria-label="Export statement as CSV"]').trigger('click')
     const [rows, columns] = h.saved.mock.calls[0]
-    expect(columns[columns.length - 1].label).toBe('sender_registry')
+    expect(columns.slice(-4).map((c: any) => c.label)).toEqual(['sender_registry', 'sent_amount', 'sent_currency', 'rate'])
     const cell = (row: number, label: string) => columns.find((c: any) => c.label === label).value(rows[row])
     expect([cell(0, 'sender'), cell(0, 'sender_registry'), cell(0, 'message')]).toEqual([PAYER, 'Sandbox Beta', `guildref:${ORDER}:xf`])
     expect([cell(2, 'sender'), cell(2, 'sender_registry'), cell(2, 'message')]).toEqual(['', '', 'thank you'])
     expect([cell(4, 'sender'), cell(4, 'sender_registry')]).toEqual(['', ''])
+  })
+})
+
+// 92-FX: the ledger's sender of an exchange's rows is the exchange's own account, and its note is no one's words
+describe('a payment that arrived through the currency exchange', () => {
+  beforeEach(() => { h.getTransactions.mockReset(); h.getBalance.mockReset(); h.saved.mockReset() })
+  const fx = (id: string, type: string, arrival: unknown) => ({
+    ...arrived(id, arrival), transaction_type: type, sender_agent_id: 'did:theprotocol:teg_system_fx_reserve', amount: '0.4975',
+    attached_message: 'fxref:0a1b2c3d',
+  })
+  const EXCHANGED = [
+    fx('x1', 'fx_fx_swap_credit', { payer: PAYER, registry: 'Sandbox Beta', note: null, work: null, via: 'exchange',
+      sent_amount: '1', sent_currency: 'AVTA', rate: '0.5' }),
+    fx('x2', 'fx_fx_swap_credit', { payer: null, registry: null, note: null, work: null, via: 'exchange' }),
+    fx('x3', 'fx_fx_swap_refund', null),
+  ]
+  const sent = fill(en.arrival.sentThrough, { amount: '1', currency: 'AVTA', rate: '0.5' })
+
+  it('says who paid and what was sent, or only that it came through the exchange, and never names the exchange as payer', async () => {
+    const w = await statement(EXCHANGED)
+    const cells = w.findAll('.st-row .st-cell--party')
+    expect(cells[0].text()).toContain('did:theprotocol:')
+    expect(cells[0].text()).not.toContain('teg_system')
+    expect(cells[0].text()).toContain(fill(en.arrival.from, { registry: 'Sandbox Beta' }))
+    expect(cells[0].text()).toContain(sent)
+    expect(cells[1].text()).toBe(en.arrival.throughExchange)
+    expect(cells[2].text()).toBe(en.statement.cameBack)
+  })
+
+  it('saves the payer as sender and what was sent, and not the exchange\'s own note', async () => {
+    const w = await statement(EXCHANGED)
+    await w.find('[aria-label="Export statement as CSV"]').trigger('click')
+    const [rows, columns] = h.saved.mock.calls[0]
+    const cell = (row: number, label: string) => columns.find((c: any) => c.label === label).value(rows[row])
+    expect(['sender', 'sent_amount', 'sent_currency', 'rate', 'message'].map(l => cell(0, l))).toEqual([PAYER, '1', 'AVTA', '0.5', ''])
+    expect(['sender', 'sent_amount', 'message'].map(l => cell(1, l))).toEqual(['', '', ''])
+    expect(['sender', 'message'].map(l => cell(2, l))).toEqual(['', ''])
   })
 })

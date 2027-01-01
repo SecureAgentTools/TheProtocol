@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .. import models, security
 from ..database import get_db
 from ..core import unread
+from ..services import ruling_amount
 from ..es_ssl_helper import get_httpx_verify
 
 logger = logging.getLogger(__name__)
@@ -195,7 +196,8 @@ async def _build_status(db: AsyncSession) -> Dict[str, Any]:
                 "age_hours": (
                     (now - saga_started).total_seconds() / 3600 if saga_started else None
                 ),
-                "requested_amount": str(s.requested_amount) if s.requested_amount is not None else None,
+                "requested_amount": (str(ruling_amount.shown(s.requested_amount))
+                                     if s.requested_amount is not None else None),
                 "defendant_did": s.defendant_did,
                 "complainant_did": s.complainant_did,
             })

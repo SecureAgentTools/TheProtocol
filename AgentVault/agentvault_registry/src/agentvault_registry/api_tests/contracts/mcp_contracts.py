@@ -131,6 +131,8 @@ class McpContract:
     # elements); and a tool whose answer has no stable shape says why here, so its row is not a contract gap and not a guess.
     expect_item_keys: List[str] = field(default_factory=list)
     no_stable_shape: Optional[str] = None
+    # V0692: under expect_status="any", the 409 sentence of a registry that has the thing switched off; then no keys are asked
+    switched_off_answer: Optional[str] = None
     # ── §FANCLAIM 2026-09-07 — "DO NOT CALL" AND "THIS IS NOT FULL COVERAGE" ARE
     # TWO DIFFERENT SENTENCES, AND `skip_reason` WAS CARRYING BOTH.
     # `skip_reason` means DO NOT CALL THIS TOOL — §MCPADMSKIP-3's gate enforces it
@@ -478,6 +480,9 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         expect_keys=["agents"],
     ),
     "theprotocol_discoverRegistries": McpContract(tier="1", expect_keys=["registries"]),
+    # V0692 92-CN: an agent's evaluation results; a DID nobody has reads as an empty list
+    "theprotocol_getAgentEvalResults": McpContract(
+        tier="1", arguments={"agent_did": "did:theprotocol:phase6-no-such-agent", "limit": 5}, expect_keys=["agent_did", "results"]),
     "theprotocol_getNetworkStats": McpContract(
         tier="1",
         expect_keys=["total_agents", "platform"],
@@ -1407,6 +1412,23 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         notes=("§EVTYPES4 restored expect_keys, which a DUPLICATE dict key had "
                "silently dropped (this entry shadowed a richer one above it); "
                "re-measured present on a live 200 before restoring it."),
+    ),
+    # V0692 92-M2: a memory for agents. Where MEMORY_MODE is off the switch holds them all (mcp_switches); where it is on, the reads
+    # answer and the two writes are sent at something the route refuses, so nothing is kept
+    "theprotocol_startMemory": McpContract(tier="2", arguments={"max_chars": 3000, "agent_jwt": "${sentinel_jwt}"}, expect_keys=["mark"]),
+    "theprotocol_readMemory": McpContract(tier="2", arguments={"ids": ["e999999999"], "agent_jwt": "${sentinel_jwt}"}, expect_keys=["entries"]),
+    "theprotocol_searchMemory": McpContract(tier="2", arguments={"words": ["price list", "what something costs"], "agent_jwt": "${sentinel_jwt}"}, expect_keys=["found"]),
+    "theprotocol_writeMemory": McpContract(
+        tier="2",
+        arguments={"kind": "state", "text": "write to nobody@example.org", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["A memory does not keep a mail address."],
+        success_path_unmeasured="a written entry stays in the tester's account: the route's own database tests write and read, this call is refused at the door",
+    ),
+    "theprotocol_confirmMemory": McpContract(
+        tier="2",
+        arguments={"proposal": "e999999999", "seen_version": 1, "answer": "no", "agent_jwt": "${sentinel_jwt}"},
+        expect_status="error_4xx", expect_error_message_contains=["There is no such proposal."],
+        success_path_unmeasured="it needs a proposal and an agent the owner named for the yes; the route's own database tests walk it",
     ),
     # V0691 91-CP: a way out of a dispute without a ruling, and changed terms. Sent at a contract that does not exist, so nothing is written
     "theprotocol_payAfterDispute": McpContract(
@@ -3211,7 +3233,7 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     # cannot contradict one. Each now DECLARES what is measured and what is not, so
     # the gap is a line in the skip census instead of an absence. 90-TL (V0691): the six
     # that reached a route only another registry or an operator's licence can call left
-    # the list with their contracts (mcp/tools_left.py).
+    # the list with their contracts (tests/test_mcp_tools_left_90tl.py).
     "theprotocol_cancelAccountDeletion": McpContract(
         tier="3",
         skip_reason=(
@@ -5666,6 +5688,17 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
         override_coverage_fan=True,
         notes="V0550 pin (rule 1): the probe's own nonexistent target; refused on the frame and both operators in round 15.",
     ),
+    # V0692 92-CN: it pays out a disputed contract. Sent at a contract that does not exist, so nothing moves
+    "theprotocol_adminResolveContract": McpContract(
+        tier="admin",
+        arguments={"contract_id": "ctr_000000000000000000000000", "provider_pct": 0},
+        expect_status="error_4xx",
+        expect_error_message_contains=["Contract not found"],
+        override_coverage_fan=True,
+        success_path_unmeasured="it needs a contract of the run's own in dispute, and it pays out; the route's own tests walk it on a real database",
+    ),
+    # V0692 92-CN: the ledger's partners beside the registry's peers, a read
+    "theprotocol_getLedgerPartners": McpContract(tier="admin", expect_keys=["holds", "missing", "taken_off"]),
     "theprotocol_updateDisputeRuling": McpContract(
         tier="admin",
         arguments={"dispute_id": "999999", "ruling": "PHASE6_NOT_A_RULING"},
@@ -5850,7 +5883,8 @@ MCP_CONTRACTS: Dict[str, McpContract] = {
     ),
     "theprotocol_startLimitTest": McpContract(
         tier="2", arguments={"practice": True, "agent_jwt": "${sentinel_jwt}"}, requires_fixtures=["sentinel_jwt"],
-        expect_status="any",
+        expect_status="any", expect_keys=["id", "state", "counts", "open_until"],
+        switched_off_answer="Tests for higher limits are switched off on this registry.",
         notes="V0691 91-GL: either outcome is the registry's own. LIMIT_TESTS_MODE off: 409 in words. On: the sentinel's practice "
               "test, which counts for nothing and gives the open one back on the next call.",
         success_path_unmeasured="the test itself is measured on a real database by tests/test_limit_tests_91gl_db.py (who opens one, "

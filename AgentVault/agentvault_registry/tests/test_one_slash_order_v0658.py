@@ -130,7 +130,7 @@ class _TegClient:
     async def get_balances_admin(self, did):
         return self.teg.balances(did)
 
-    async def unlock_tokens(self, did, amount):
+    async def unlock_tokens(self, did, amount, transaction_id=None):
         self.teg.unlock(did, D(str(amount)))
         return types.SimpleNamespace(transaction_id="unlock", agent_id=did)
 

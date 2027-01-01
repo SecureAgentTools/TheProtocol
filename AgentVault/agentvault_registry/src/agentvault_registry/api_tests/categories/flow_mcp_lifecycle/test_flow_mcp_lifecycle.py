@@ -2057,6 +2057,8 @@ def _evaluate_contract(
                 return False, f"missing keys in error body: {missing}"
         return True, None
     # "any" — no status check
+    if contract.switched_off_answer and code_int == 409 and contract.switched_off_answer in (err_msg or ""):
+        return True, None
 
     # Resolve required-keys (strict mode, 2026-05-26):
     # - explicit `contract.expect_keys` always wins (operator's intent)

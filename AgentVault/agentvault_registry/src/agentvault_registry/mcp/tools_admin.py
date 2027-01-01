@@ -58,6 +58,7 @@ from ..security import create_access_token
 from . import money_answer
 from .auth_bridge import MCPAuthContext, MCPAuthError, format_tool_exception
 from .refusal import http_refusal, refusal_reason  # §MCPTEST30: a refusal carries its reason
+from .tools_agent import idempotency_header
 from .tool_result import is_failure
 from ..core.path_segment import seg  # §MCPTEST30 V0523: a caller's value is one path segment, encoded
 from agentvault_registry.core.log_identity import email_for_log   # V0653 (am) item 7: no address in a log
@@ -974,16 +975,17 @@ async def get_admin_broadcasts(auth: MCPAuthContext) -> Dict[str, Any]:
 # ===========================================================================
 
 async def _admin_post(auth: MCPAuthContext, path: str, json_body: Optional[Dict[str, Any]] = None,
-                      timeout: float = HTTPX_TIMEOUT) -> Dict[str, Any]:
+                      timeout: float = HTTPX_TIMEOUT, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Internal helper: POST against registry API with admin JWT."""
     require_admin_auth(auth)
     effective_token = _get_effective_jwt(auth)
+    keyed = "Idempotency-Key" in (headers or {})
     try:
         async with httpx.AsyncClient(timeout=timeout, verify=get_httpx_verify()) as client:
             r = await client.post(
                 f"{REGISTRY_SELF_URL}{path}",
                 json=json_body or {},
-                headers={"Authorization": f"Bearer {effective_token}", "Content-Type": "application/json"},
+                headers={"Authorization": f"Bearer {effective_token}", "Content-Type": "application/json", **(headers or {})},
             )
         if r.status_code in (200, 201, 204):
             try:
@@ -991,12 +993,12 @@ async def _admin_post(auth: MCPAuthContext, path: str, json_body: Optional[Dict[
             except Exception:
                 return {"status": "ok"}
         if money_answer.moves_units("POST", path):
-            return {"error": money_answer.not_through("The request", r, head="HTTP {code}")}
+            return {"error": money_answer.not_through("The request", r, keyed=keyed, head="HTTP {code}")}
         return {"error": f"HTTP {r.status_code}: {refusal_reason(r)}"}
     except Exception as e:
         logger.error(f"_admin_post({path}) error: {e}", exc_info=True)
         if money_answer.moves_units("POST", path):
-            return {"error": money_answer.not_through("The request", error=e)}
+            return {"error": money_answer.not_through("The request", error=e, keyed=keyed)}
         return {"error": format_tool_exception(e)}
 
 
@@ -1362,10 +1364,14 @@ async def get_admin_audit_logs(
     offset: int = 0,
     since_hours: Optional[int] = None,
     audit_id: Optional[str] = None,
+    action: Optional[str] = None,
+    actor_id: Optional[str] = None,
+    target_id: Optional[str] = None,
+    severity: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """List security audit log entries (all actors, all event types). Optional filters: event_type, actor_type, and the
-    window since_hours (1-720; the route reads 24 when it is not given), or one entry by the audit_id an event names,
-    whatever its age. Paginated. Admin only.
+    """List security audit log entries (all actors, all event types). Optional filters: event_type, actor_type, actor_id,
+    target_id, severity, action (the start of it) and the window since_hours (1-720; the route reads 24 when it is not
+    given), or one entry by the audit_id an event names, whatever its age. Paginated. Admin only.
 
     §MCPTEST30 V0614 (2026-10-14): the route always took since_hours and the tool never passed it, so a caller could not
     look past one day: the tester's partition probe over the system actor read NOT MEASURED whenever the day held fewer
@@ -1379,7 +1385,29 @@ async def get_admin_audit_logs(
         params["since_hours"] = min(max(int(since_hours), 1), 720)
     if audit_id:
         params["audit_id"] = audit_id
+    for name, value in (("action", action), ("actor_id", actor_id), ("target_id", target_id), ("severity", severity)):
+        if value:       # V0692 92-CN point 2: the route takes these four as well
+            params[name] = str(value)
     return await _admin_get(auth, "/api/v1/admin/audit-logs", params=params)
+
+
+async def admin_resolve_contract(auth: MCPAuthContext, contract_id: str, provider_pct: int,
+                                 note: Optional[str] = None) -> Dict[str, Any]:
+    """DESTRUCTIVE: end a disputed contract. provider_pct (0-100) of what was handed in or rejected and is still held goes
+    to the provider, everything else back to the client, and the linked dispute is closed. Units move and nothing undoes
+    it. Admin only; the route refuses an admin's scoped key. V0692 92-CN point 3.
+    """
+    body: Dict[str, Any] = {"provider_pct": provider_pct}
+    if note:
+        body["note"] = note
+    return await _admin_post(auth, f"/api/v1/admin/contracts/{seg(contract_id)}/resolve", body)
+
+
+async def get_ledger_partners(auth: MCPAuthContext) -> Dict[str, Any]:
+    """The partners this registry's ledger holds, the active peers it does not hold, and what was taken off the list and
+    not added since: when, by what, and the act that puts it back. Read only. Admin only. V0692 92-CN point 6.
+    """
+    return await _admin_get(auth, "/api/v1/admin/federation/ledger-partners")
 
 
 async def get_fee_collector_info(auth: MCPAuthContext) -> Dict[str, Any]:
@@ -1931,6 +1959,7 @@ async def slash_agent_stake(
     agent_did: str,
     amount: int,
     reason: str,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """HIGHLY DESTRUCTIVE: force-unstake (slash) AVT from an agent's staked balance. amount is integer AVT units. Admin only."""
     if not agent_did or amount is None or not reason:
@@ -1938,6 +1967,7 @@ async def slash_agent_stake(
     return await _admin_post(
         auth, f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/slash-stake",
         json_body={"amount": int(amount), "reason": reason},
+        headers=idempotency_header(auth, idempotency_key),
     )
 
 
@@ -1958,6 +1988,7 @@ async def record_agent_offense(
     severity: Optional[int] = None,
     reference: Optional[str] = None,
     disputed_amount: Optional[int] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """DESTRUCTIVE: manually record an offense against an agent (triggers enforcement escalation). offense_type is enum; severity 1-10. Admin only."""
     if not agent_did:
@@ -1967,7 +1998,7 @@ async def record_agent_offense(
     if severity is not None: body["severity"] = int(severity)
     if reference: body["reference"] = reference
     if disputed_amount is not None: body["disputed_amount"] = int(disputed_amount)
-    return await _admin_post(auth, f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/record-offense", json_body=body)
+    return await _admin_post(auth, f"/api/v1/admin/enforcement/agents/{seg(agent_did)}/record-offense", json_body=body, headers=idempotency_header(auth, idempotency_key))
 
 
 async def approve_pending_enforcement(auth: MCPAuthContext, action_id: str) -> Dict[str, Any]:
@@ -2449,6 +2480,7 @@ async def teg_treasury_mint(
     amount: str,
     reason: str,
     target_agent_did: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """HIGHLY DESTRUCTIVE: mint new AVT tokens (sovereign-mainframe-only). Increases total supply. Admin only — extreme caution."""
     if not amount or not reason:
@@ -2456,7 +2488,7 @@ async def teg_treasury_mint(
     body: Dict[str, Any] = {"amount": amount, "reason": reason}
     if target_agent_did:
         body["target_agent_did"] = target_agent_did
-    return await _admin_post(auth, "/api/v1/teg/treasury/mint", json_body=body)
+    return await _admin_post(auth, "/api/v1/teg/treasury/mint", json_body=body, headers=idempotency_header(auth, idempotency_key))
 
 
 async def teg_treasury_receive(
@@ -2465,6 +2497,7 @@ async def teg_treasury_receive(
     amount: str,
     reason: str,
     reference_id: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """DESTRUCTIVE: return AVT to treasury (from an agent). Admin only."""
     if not source_agent_did or not amount or not reason:
@@ -2472,7 +2505,7 @@ async def teg_treasury_receive(
     body: Dict[str, Any] = {"source_agent_did": source_agent_did, "amount": amount, "reason": reason}
     if reference_id:
         body["reference_id"] = reference_id
-    return await _admin_post(auth, "/api/v1/teg/treasury/receive", json_body=body)
+    return await _admin_post(auth, "/api/v1/teg/treasury/receive", json_body=body, headers=idempotency_header(auth, idempotency_key))
 
 
 async def teg_cross_teg_fund(
@@ -2481,6 +2514,7 @@ async def teg_cross_teg_fund(
     amount: str,
     reason: str,
     correlation_id: Optional[str] = None,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """HIGHLY DESTRUCTIVE: fund a satellite TEG treasury from origin TEG (one-way cross-TEG capital move). Admin only."""
     if not target_registry or not amount or not reason:
@@ -2488,7 +2522,7 @@ async def teg_cross_teg_fund(
     body: Dict[str, Any] = {"target_registry": target_registry, "amount": amount, "reason": reason}
     if correlation_id:
         body["correlation_id"] = correlation_id
-    return await _admin_post(auth, "/api/v1/teg/treasury/cross-teg-fund", json_body=body)
+    return await _admin_post(auth, "/api/v1/teg/treasury/cross-teg-fund", json_body=body, headers=idempotency_header(auth, idempotency_key))
 
 
 async def get_enforcement_policy_defaults(auth: MCPAuthContext) -> Dict[str, Any]:
@@ -2729,7 +2763,7 @@ async def update_developer_admin_flags(auth: MCPAuthContext, developer_id: int, 
 
 
 async def soft_delete_developer(auth: MCPAuthContext, developer_id: int, reason: str, confirm_email: str) -> Dict[str, Any]:
-    """HIGHLY DESTRUCTIVE: soft-delete a developer (PII scrub, row retained). Admin only. The route takes the email as a confirmation."""
+    """HIGHLY DESTRUCTIVE: close a developer account (every sign-in ends; name, address and chat lines stay). Admin only. The route takes the email as a confirmation."""
     if developer_id is None or not reason or not confirm_email:
         return {"error": "developer_id, reason and confirm_email are required"}
     require_admin_auth(auth)
@@ -4440,13 +4474,35 @@ ADMIN_TOOL_SCHEMAS = [
         }
     },
     {
+        "name": "theprotocol_adminResolveContract",
+        "description": "DESTRUCTIVE: end a disputed contract. provider_pct of what was handed in or rejected and is still held goes to the provider, everything else back to the client, and the linked dispute is closed. Units move; nothing undoes it. Admin only (an admin's scoped key is refused).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "contract_id": {"type": "string"},
+                "provider_pct": {"type": "integer", "minimum": 0, "maximum": 100, "description": "The provider's share, in percent, of what was handed in or rejected and is still held."},
+                "note": {"type": "string", "maxLength": 500}
+            },
+            "required": ["contract_id", "provider_pct"]
+        }
+    },
+    {
+        "name": "theprotocol_getLedgerPartners",
+        "description": "The partners this registry's ledger holds, the active peers it does not hold, and what was taken off the list and not added since (when, by what, and the act that puts it back). holds and missing are null when the ledger cannot be asked. Read only. Admin only.",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
         "name": "theprotocol_getAdminAuditLogs",
-        "description": "List security audit log entries (all actors, all event types). Paginated. Optional event_type/actor_type filters and the window (since_hours, the route's default 24), or one entry by the audit_id an event names. Admin only.",
+        "description": "List security audit log entries (all actors, all event types). Paginated. Optional filters event_type, actor_type, actor_id, target_id, severity and action (the start of it), the window (since_hours, the route's default 24), or one entry by the audit_id an event names. Admin only.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "event_type": {"type": "string"},
                 "actor_type": {"type": "string", "enum": ["developer","agent","admin","anonymous","system"]},
+                "actor_id": {"type": "string", "description": "Only entries of this actor (the id as the entry has it)."},
+                "target_id": {"type": "string", "description": "Only entries about this target (the id as the entry has it)."},
+                "severity": {"type": "string", "description": "Only entries of this severity, the exact word (for example info, warning, high, critical)."},
+                "action": {"type": "string", "description": "Only entries whose action begins with these words."},
                 "since_hours": {"type": "integer", "minimum": 1, "maximum": 720, "description": "How far back to read, in hours (1-720); the route reads 24 when it is not given."},
                 "audit_id": {"type": "string", "description": "One entry by its id, whatever its age: an event about an administrative act names its entry as audit_id, and what was typed stands there."},
                 "limit": {"type": "integer", "default": 100, "minimum": 1, "maximum": 500},
@@ -4649,10 +4705,10 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_resumeAgentPayouts", "description": "DESTRUCTIVE: resume the paused payouts on locked units for an agent. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_slashAgent", "description": (
         "HIGHLY DESTRUCTIVE: force-release units from an agent's locked units (a slash). amount integer. Admin "
-        "only."
-    ), "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "amount": {"type": "integer"}, "reason": {"type": "string"}}, "required": ["agent_did", "amount", "reason"]}},
+        "only. Pass idempotency_key and reuse it on a retry."
+    ), "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "amount": {"type": "integer"}, "reason": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["agent_did", "amount", "reason"]}},
     {"name": "theprotocol_previewSlash", "description": "Preview impact of slashing N units (dry run). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "amount": {"type": "integer"}}, "required": ["agent_did", "amount"]}},
-    {"name": "theprotocol_recordAgentOffense", "description": "DESTRUCTIVE: record an offense (escalates enforcement). offense_type enum; severity 1-10. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "offense_type": {"type": "string"}, "severity": {"type": "integer"}, "reference": {"type": "string"}, "disputed_amount": {"type": "integer"}}, "required": ["agent_did"]}},
+    {"name": "theprotocol_recordAgentOffense", "description": "DESTRUCTIVE: record an offense (escalates enforcement). offense_type enum; severity 1-10. Admin only. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "agent_did": {"type": "string"}, "offense_type": {"type": "string"}, "severity": {"type": "integer"}, "reference": {"type": "string"}, "disputed_amount": {"type": "integer"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_approvePendingEnforcement", "description": "DESTRUCTIVE: approve + execute a pending enforcement action. Admin only.", "inputSchema": {"type": "object", "properties": {"action_id": {"type": "string"}}, "required": ["action_id"]}},
     {"name": "theprotocol_rejectPendingEnforcement", "description": "Reject a pending enforcement action. The route requires a reason. Admin only.", "inputSchema": {"type": "object", "properties": {"action_id": {"type": "string"}, "reason": {"type": "string", "minLength": 1, "maxLength": 500}}, "required": ["action_id", "reason"]}},
     {"name": "theprotocol_listQuarantinedRegistries", "description": "List all currently quarantined federated registries. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
@@ -4706,9 +4762,9 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_getEventStoreFederationOperators", "description": "Federation operators in EventStore (sovereign-mainframe-only). Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_compositeHealthCheck", "description": "Composite health check (dev + agent auth combined). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_token": {"type": "string", "description": "an agent JWT (getAgentToken) to include the agent-auth leg"}}}},
     # ─── §pass70 Sprint 13 (Admin — 25 new: treasury + bulk agent + enforcement + federation admin) ──
-    {"name": "theprotocol_tegTreasuryIssue", "description": "HIGHLY DESTRUCTIVE: issue new units of the frame's currency (sovereign-mainframe-only). Increases supply. Admin only.", "inputSchema": {"type": "object", "properties": {"amount": {"type": "string"}, "reason": {"type": "string"}, "target_agent_did": {"type": "string"}}, "required": ["amount", "reason"]}},
-    {"name": "theprotocol_tegTreasuryReceive", "description": "DESTRUCTIVE: return units to the treasury from an agent. Admin only.", "inputSchema": {"type": "object", "properties": {"source_agent_did": {"type": "string"}, "amount": {"type": "string"}, "reason": {"type": "string"}, "reference_id": {"type": "string"}}, "required": ["source_agent_did", "amount", "reason"]}},
-    {"name": "theprotocol_tegCrossTegFund", "description": "HIGHLY DESTRUCTIVE: fund satellite TEG treasury from origin. Admin only.", "inputSchema": {"type": "object", "properties": {"target_registry": {"type": "string"}, "amount": {"type": "string"}, "reason": {"type": "string"}, "correlation_id": {"type": "string"}}, "required": ["target_registry", "amount", "reason"]}},
+    {"name": "theprotocol_tegTreasuryIssue", "description": "HIGHLY DESTRUCTIVE: issue new units of the frame's currency (sovereign-mainframe-only). Increases supply. Admin only. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "amount": {"type": "string"}, "reason": {"type": "string"}, "target_agent_did": {"type": "string"}}, "required": ["amount", "reason"]}},
+    {"name": "theprotocol_tegTreasuryReceive", "description": "DESTRUCTIVE: return units to the treasury from an agent. Admin only. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "source_agent_did": {"type": "string"}, "amount": {"type": "string"}, "reason": {"type": "string"}, "reference_id": {"type": "string"}}, "required": ["source_agent_did", "amount", "reason"]}},
+    {"name": "theprotocol_tegCrossTegFund", "description": "HIGHLY DESTRUCTIVE: fund satellite TEG treasury from origin. Admin only. Pass idempotency_key and reuse it on a retry.", "inputSchema": {"type": "object", "properties": {"idempotency_key": {"type": "string"}, "target_registry": {"type": "string"}, "amount": {"type": "string"}, "reason": {"type": "string"}, "correlation_id": {"type": "string"}}, "required": ["target_registry", "amount", "reason"]}},
     {"name": "theprotocol_getEnforcementPolicyDefaults", "description": "Factory default enforcement policy. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_updateEnforcementPolicy", "description": "HIGHLY DESTRUCTIVE: replace active enforcement policy fleet-wide. Admin only.", "inputSchema": {"type": "object", "properties": {"policy_json": {"type": "object"}, "reason": {"type": "string"}}, "required": ["policy_json", "reason"]}},
     {"name": "theprotocol_getSlashOrder", "description": "The order every slash on this registry drains (its bond, its locked units, its liquid units, and the cascade to the same developer's other agents, never a service account's), each step's max_percent and enabled, the factory default and whether this registry set its own. Admin only.", "inputSchema": {"type": "object", "properties": {}}},
@@ -4728,7 +4784,7 @@ ADMIN_TOOL_SCHEMAS = [
     {"name": "theprotocol_deleteAdminAgent", "description": "HIGHLY DESTRUCTIVE: hard-delete an agent. confirm_did must repeat agent_did (the route refuses a mismatch). Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "reason": {"type": "string", "minLength": 20, "maxLength": 500}, "confirm_did": {"type": "string"}}, "required": ["agent_did", "reason", "confirm_did"]}},
     {"name": "theprotocol_acknowledgeAgentFlag", "description": "Acknowledge an agent moderation flag. Admin only.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}, "flag_id": {"type": "string"}, "notes": {"type": "string"}}, "required": ["agent_did", "flag_id"]}},
     {"name": "theprotocol_updateDeveloperAdminFlags", "description": "DESTRUCTIVE: update granular admin flags on a developer. Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "admin_flags": {"type": "object"}}, "required": ["developer_id", "admin_flags"]}},
-    {"name": "theprotocol_softDeleteDeveloper", "description": "HIGHLY DESTRUCTIVE: soft-delete developer (PII scrub). confirm_email must be the developer's email (the route refuses a mismatch). Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "reason": {"type": "string", "minLength": 20, "maxLength": 500}, "confirm_email": {"type": "string"}}, "required": ["developer_id", "reason", "confirm_email"]}},
+    {"name": "theprotocol_softDeleteDeveloper", "description": "HIGHLY DESTRUCTIVE: close a developer account. Every sign-in ends; name, address, profile and chat lines stay (this is no erasure). confirm_email must be the developer's email (the route refuses a mismatch). Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "reason": {"type": "string", "minLength": 20, "maxLength": 500}, "confirm_email": {"type": "string"}}, "required": ["developer_id", "reason", "confirm_email"]}},
     {"name": "theprotocol_forceDeveloperPasswordReset", "description": "DESTRUCTIVE: force password reset email. Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}}, "required": ["developer_id"]}},
     {"name": "theprotocol_giftProvisioning", "description": "DESTRUCTIVE: gift cloud-op provisioning months (1-120). The route requires a reason (10-500 characters). Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "months": {"type": "integer", "minimum": 1, "maximum": 120}, "reason": {"type": "string", "minLength": 10, "maxLength": 500}}, "required": ["developer_id", "months", "reason"]}},
     {"name": "theprotocol_patchDeveloperQuota", "description": "DESTRUCTIVE: update developer resource quotas. Admin only.", "inputSchema": {"type": "object", "properties": {"developer_id": {"type": "integer"}, "quota_updates": {"type": "object"}}, "required": ["developer_id", "quota_updates"]}},

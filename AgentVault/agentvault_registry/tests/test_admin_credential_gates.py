@@ -121,6 +121,7 @@ def test_control_a_developer_who_is_no_admin_is_refused(scopes):
 REVIEWED = {
     ("admin_api_test.py", "_listed"): "filters the tester's developer list (a dict), grants nothing",
     ("admin_developers.py", "_to_admin_read"): "serializes the account's flag for an admin view",
+    ("admin_developers.py", "anonymize_on_request"): "protects the TARGET (an admin account is not anonymized here)",
     ("admin_developers.py", "delete_developer"): "protects the TARGET (an admin account is not deleted here)",
     ("admin_developers.py", "list_developers"): "a SQL filter on the column",
     ("admin_invite_codes.py", "generate_codes"): "inside a credential-gated admin route: may the caller grant any flag",

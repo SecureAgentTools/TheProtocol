@@ -11,9 +11,10 @@ Endpoints:
   POST /treasury/receive   — Agent → Treasury (slashes, penalties, fees)
   GET  /treasury/info      — Real treasury balance + supply metrics
 """
+import json
 import re
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Security, status
@@ -37,10 +38,11 @@ from ...core import fx_peers  # V0682 82-S1 (D32 B)
 from ...core import fx_reservations  # V0686 86-TX
 from ...core import licence_gate  # V0686 86-TX
 from ...core import partner_fence  # V0685 85-B2
+from ...core import move_ids  # V0692 92-CN point 13
 from ...database.home_frame_resolver import is_system_account
 from ...core.idempotency import IdempotencyService
 from ...database.db_session import get_db
-from ...database.row_locks import lock_profile, locking, releases_locks
+from ...database.row_locks import lock_profile, locking, releases_locks, row_again
 from ...database.crud import AgentCRUD, TransferService, SystemConfigCRUD
 from ...database.models import AgentTEGProfile, TEGTransaction, TransactionStatus
 from ... import event_emitter as emission
@@ -70,14 +72,34 @@ def _refused_in_words(error: ValueError, short: str, other: str) -> str:
 # replay returns the cached response and moves nothing. This is the authoritative
 # double-PAY guard the design (STRATEGY_2026-07-23_IDEMPOTENCY_HARDENING) calls
 # layer-3 — one change protects every caller of these rails.
-def _idem_claim(db: Session, key: Optional[str], op: str, params: Dict) -> Optional[Dict]:
+# 92-CN: after this long no request is still booking legs under its key, so what is booked of a funding is its answer
+BOOKING_SETTLES = timedelta(minutes=10)
+
+
+def _idem_claim(db: Session, key: Optional[str], op: str, params: Dict, answer=None, part=None) -> Optional[Dict]:
     """Cached response dict if `key` already ran this op (→ caller returns it and
     moves no money); None on a fresh claim. Clean 409 on a concurrent in-flight
-    or PK-raced duplicate. No-op when key is falsy."""
+    or PK-raced duplicate. No-op when key is falsy.
+
+    V0692 92-CN point 13: a record still pending that was told of its booking (note_booking, in the booking's commit) is
+    answered from the booked rows by `answer(rows)`, unless it says None; then, once BOOKING_SETTLES has passed, by
+    `part(rows)`. Anything that fails here other than the claim's own refusals says nothing about what was booked: not
+    known (503), and the record stays as it is."""
     if not key:
         return None
     try:
         return IdempotencyService.check_and_create(db, key, op, params)
+    except TEGException as e:
+        if answer is None or e.error_code != ErrorCode.IDEM_DUPLICATE_REQUEST:
+            raise
+        try:
+            content = _booked_content(db, key, answer, part)
+        except Exception as unread:
+            raise _claim_not_known(db, key, unread) from unread
+        if content is None:
+            db.rollback()   # the record's lock
+            raise
+        return content
     except IntegrityError:
         # Two same-key claims raced the PK insert; the loser must NOT move money.
         db.rollback()
@@ -87,12 +109,40 @@ def _idem_claim(db: Session, key: Optional[str], op: str, params: Dict) -> Optio
             message="Duplicate request in flight",
             detail="Another request with this Idempotency-Key is being processed",
         )
+    except Exception as unread:
+        raise _claim_not_known(db, key, unread) from unread
 
 
-def _idem_complete(db: Session, key: Optional[str], response_dict: Dict) -> None:
+def _claim_not_known(db: Session, key: str, why: Exception) -> move_ids.NotKnown:
+    logger.error(f"[Idem] the key's record or its booking cannot be read key={key}: {type(why).__name__}: {why}")
+    try:
+        db.rollback()
+    except Exception:
+        pass
+    return move_ids.NotKnown()
+
+
+def _booked_content(db: Session, key: str, answer, part) -> Optional[Dict]:
+    """The answer of a pending record from the rows it names, written under the key in the same hold of its lock; None
+    while there is none to give."""
+    record = IdempotencyService.record(db, key, lock=True)
+    if record is None or record.status != "pending":
+        return json.loads(record.response_data) if record is not None and record.status == "completed" else None
+    rows = [row_again(db, TEGTransaction, i) for i in IdempotencyService.booked(db, key)]
+    if not rows or any(r is None or r.status != TransactionStatus.COMPLETED for r in rows):
+        return None
+    content, keep = answer(rows), False
+    if content is None and part is not None and datetime.utcnow() - record.created_at > BOOKING_SETTLES:
+        content, keep = part(rows), True
+    if content is not None:
+        _idem_complete(db, key, content, keep=keep)
+    return content
+
+
+def _idem_complete(db: Session, key: Optional[str], response_dict: Dict, keep: bool = False) -> None:
     if key:
         try:
-            IdempotencyService.mark_completed(db, key, response_dict)
+            IdempotencyService.mark_completed(db, key, response_dict, keep=keep)
         except Exception as _e:
             logger.error(f"[Idem] mark_completed failed key={key}: {_e}")
 
@@ -133,39 +183,14 @@ def _idem_cache_partial(db: Session, key: Optional[str], content: Dict) -> None:
     except Exception:
         pass
     try:
-        IdempotencyService.mark_completed(db, key, content)
+        IdempotencyService.mark_completed(db, key, content, keep=True)
     except Exception as _e:
         logger.error(f"[Idem] partial-cache mark_completed failed key={key}: {_e}")
 
 
-def _idem_cache_single(db: Session, key: Optional[str], build_content) -> None:
-    """§POCKETBRIDGE5 W-F — the single-transfer sibling of _idem_cache_partial.
-    The transfer COMMITTED (durable — execute_transfer commits internally) but a
-    LATER step of the same request threw. Cache the COMPLETED response under the
-    key so a same-key retry REPLAYS it (never re-pays) instead of 409-ing
-    'pending' for the 24h TTL. `build_content` runs AFTER the rollback so its
-    balance re-reads land on a clean session; if the builder itself throws we
-    cache NOTHING — the key stays pending, which is exactly the pre-fix Window B
-    behavior: self-heals at TTL expiry and never double-pays."""
-    if not key:
-        return
-    try:
-        db.rollback()
-    except Exception:
-        pass
-    try:
-        content = build_content()
-    except Exception as _e:
-        logger.error(f"[Idem] single-transfer partial builder failed key={key}: {_e}")
-        return
-    try:
-        IdempotencyService.mark_completed(db, key, content)
-    except Exception as _e:
-        logger.error(f"[Idem] single-transfer mark_completed failed key={key}: {_e}")
-
-
 def _booked_answer(db: Session, key: Optional[str], op: str, build_content, why: Exception) -> Dict:
-    """V0686 86-DS: the answer of a booking whose units have MOVED when a later step of the request threw (`why`): the
+    """V0686 86-DS (V0692 92-CN point 13: treasury/transfer and fee-collector/distribute as well): the answer of a booking
+    whose units have MOVED when a later step of the request threw (`why`): the
     finished booking, read anew on a clean session and kept under the key, as on a normal run. When even that cannot be
     read, a 500 that says the units moved; the key then stays pending. Never a 4xx: a caller reads one as "nothing moved"."""
     logger.error(f"[{op}] a step after the booking failed (the booking stands): {type(why).__name__}: {why}", exc_info=True)
@@ -368,10 +393,22 @@ async def treasury_transfer(
         reason=request.reason,
         reference_id=request.reference_id
     ):
+        def _booking(txid, stamp):
+            did = SystemConfigCRUD.get_treasury_did(db)
+            return TreasuryTransferResponse(
+                transaction_id=txid, status="completed", amount=request.amount,
+                reason=request.reason, reference_id=request.reference_id,
+                new_treasury_balance=AgentCRUD.get_balance(db, did),
+                new_target_balance=AgentCRUD.get_balance(db, request.target_agent_id),
+                treasury_did=did, target_agent_id=request.target_agent_id,
+                timestamp=stamp,
+            ).model_dump(mode="json")
+
         try:
             _moved = False
             _cached = _idem_claim(db, idempotency_key, "treasury_transfer",
-                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason})
+                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason},
+                                  answer=lambda rows: _booking(rows[0].transaction_id, rows[0].timestamp))
             if _cached is not None:
                 return TreasuryTransferResponse(**_cached)
 
@@ -403,6 +440,11 @@ async def treasury_transfer(
                 # (mint / dispute_comp / slash / burn are EXACT-match, and a
                 # collision here is a Δ surface).
                 entry_type=f"treasury_{request.reason}"[:48],
+                booked_for=idempotency_key,
+                # 92-CN: the row's type and reference, written with the row (a reference longer than the column is cut)
+                attached_message=(f"ref:{request.reference_id}"[:TEGTransaction.__table__.c.attached_message.type.length]
+                                  if request.reference_id else None),
+                transaction_type=f"treasury_{request.reason}"[:50],
             )
             # §POCKETBRIDGE5 W-F (Window A): the money is DURABLE the moment
             # execute_transfer returns — it commits internally. _moved flips NOW.
@@ -412,31 +454,7 @@ async def treasury_transfer(
             # Same class the reward_fund fix closed on 2026-08-12.
             _moved = True
             _txid, _txts = transaction.transaction_id, transaction.timestamp
-
-            def _partial():
-                return TreasuryTransferResponse(
-                    transaction_id=_txid, status="completed", amount=request.amount,
-                    reason=request.reason, reference_id=request.reference_id,
-                    new_treasury_balance=AgentCRUD.get_balance(db, treasury_did),
-                    new_target_balance=AgentCRUD.get_balance(db, request.target_agent_id),
-                    treasury_did=treasury_did, target_agent_id=request.target_agent_id,
-                    timestamp=_txts,
-                ).model_dump(mode="json")
-
-            # Tag the transaction with reason — best-effort labeling, never a
-            # reason to fail (or re-run) a transfer that already happened.
-            try:
-                transaction.transaction_type = f"treasury_{request.reason}"[:50]
-                if request.reference_id:
-                    transaction.attached_message = f"ref:{request.reference_id}"
-                db.commit()
-                db.refresh(transaction)
-            except Exception as _label_e:
-                logger.error(f"[TreasuryLabel] tag commit failed (transfer stands): {_label_e}")
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
+            _booked = lambda: _booking(_txid, _txts)
 
             # Get updated balances
             new_treasury_balance = AgentCRUD.get_balance(db, treasury_did)
@@ -487,21 +505,21 @@ async def treasury_transfer(
             _idem_complete(db, idempotency_key, _resp.model_dump(mode="json"))
             return _resp
 
+        except move_ids.NotKnown:
+            raise          # 92-CN point 13: the key's record stays as it is; the same key finds the booking later
         except TEGException as e:
+            # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a LATER step threw. 92-CN point 13: the finished
+            # booking is answered (_booked_answer), in all three branches.
             if _moved:
-                # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a
-                # LATER step threw — cache the completed response so a same-key
-                # retry REPLAYS instead of 409-ing pending for 24h.
-                _idem_cache_single(db, idempotency_key, _partial)
-            elif getattr(e, "status_code", None) != HTTP_409_CONFLICT:
+                return TreasuryTransferResponse(**_booked_answer(db, idempotency_key, "treasury_transfer", _booked, e))
+            if getattr(e, "status_code", None) != HTTP_409_CONFLICT:
                 _idem_fail(db, idempotency_key, {"status_code": getattr(e, "status_code", None), "detail": str(e)})
             raise
         except ValueError as e:
             # TransferService raises ValueError for insufficient balance
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return TreasuryTransferResponse(**_booked_answer(db, idempotency_key, "treasury_transfer", _booked, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
@@ -510,9 +528,8 @@ async def treasury_transfer(
             )
         except Exception as e:
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return TreasuryTransferResponse(**_booked_answer(db, idempotency_key, "treasury_transfer", _booked, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             logger.error(f"Treasury transfer failed: {e}", exc_info=True)
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
@@ -520,7 +537,6 @@ async def treasury_transfer(
                 message="Treasury transfer failed",
                 detail=str(e) if settings.debug else None
             )
-
 
 @router.post(
     "/treasury/receive",
@@ -561,10 +577,22 @@ async def treasury_receive(
         reason=request.reason,
         reference_id=request.reference_id
     ):
+        def _answer(rows):
+            did = SystemConfigCRUD.get_treasury_did(db)
+            return TreasuryReceiveResponse(
+                transaction_id=rows[0].transaction_id, status="completed", amount=request.amount,
+                reason=request.reason, reference_id=request.reference_id,
+                new_treasury_balance=AgentCRUD.get_balance(db, did),
+                new_source_balance=AgentCRUD.get_balance(db, request.source_agent_id),
+                treasury_did=did, source_agent_id=request.source_agent_id,
+                timestamp=rows[0].timestamp,
+            ).model_dump(mode="json")
+
         try:
             _moved = False
             _cached = _idem_claim(db, idempotency_key, "treasury_receive",
-                                  {"source": request.source_agent_id, "amount": str(request.amount), "reason": request.reason})
+                                  {"source": request.source_agent_id, "amount": str(request.amount), "reason": request.reason},
+                                  answer=_answer)
             if _cached is not None:
                 return TreasuryReceiveResponse(**_cached)
 
@@ -606,6 +634,7 @@ async def treasury_receive(
                 transaction_type=f"treasury_{request.reason}"[:50],
                 entry_type=f"treasury_rcv_{request.reason}"[:48],   # W-F: prefixed, never a reserved kind
                 funds_hold_mark=_hold_mark,
+                booked_for=idempotency_key,
             )
             # §POCKETBRIDGE5 W-F (Window A) — see treasury_transfer; same class.
             _moved = True
@@ -668,6 +697,8 @@ async def treasury_receive(
             _idem_complete(db, idempotency_key, _resp.model_dump(mode="json"))
             return _resp
 
+        except move_ids.NotKnown:
+            raise          # 92-CN point 13: the key's record stays as it is; the same key finds the booking later
         except TEGException as e:
             # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a LATER step threw. V0686 86-DS: the finished
             # booking is kept under the key and answered (_booked_answer), in all three branches.
@@ -888,10 +919,22 @@ async def fee_collector_distribute(
         reason=request.reason,
         reference_id=request.reference_id,
     ):
+        def _booking(txid, stamp):
+            did = SystemConfigCRUD.get_fee_collection_address(db)
+            return FeeCollectorDistributeResponse(
+                transaction_id=txid, status="completed", amount=request.amount,
+                reason=request.reason, reference_id=request.reference_id,
+                new_fee_collector_balance=AgentCRUD.get_balance(db, did),
+                new_target_balance=AgentCRUD.get_balance(db, request.target_agent_id),
+                fee_collector_did=did, target_agent_id=request.target_agent_id,
+                timestamp=stamp,
+            ).model_dump(mode="json")
+
         try:
             _moved = False
             _cached = _idem_claim(db, idempotency_key, "fee_collector_distribute",
-                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason})
+                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason},
+                                  answer=lambda rows: _booking(rows[0].transaction_id, rows[0].timestamp))
             if _cached is not None:
                 return FeeCollectorDistributeResponse(**_cached)
 
@@ -915,34 +958,16 @@ async def fee_collector_distribute(
                 amount=request.amount,
                 fee_amount=Decimal("0"),
                 entry_type=f"fee_dist_{request.reason}"[:48],   # W-F: prefixed, never a reserved kind
+                booked_for=idempotency_key,
+                # 92-CN: the row's type and reference, written with the row (a reference longer than the column is cut)
+                attached_message=(f"ref:{request.reference_id}"[:TEGTransaction.__table__.c.attached_message.type.length]
+                                  if request.reference_id else None),
+                transaction_type=f"fee_distribute_{request.reason}"[:50],
             )
             # §POCKETBRIDGE5 W-F (Window A) — see treasury_transfer; same class.
             _moved = True
             _txid, _txts = transaction.transaction_id, transaction.timestamp
-
-            def _partial():
-                return FeeCollectorDistributeResponse(
-                    transaction_id=_txid, status="completed", amount=request.amount,
-                    reason=request.reason, reference_id=request.reference_id,
-                    new_fee_collector_balance=AgentCRUD.get_balance(db, fee_collector_did),
-                    new_target_balance=AgentCRUD.get_balance(db, request.target_agent_id),
-                    fee_collector_did=fee_collector_did, target_agent_id=request.target_agent_id,
-                    timestamp=_txts,
-                ).model_dump(mode="json")
-
-            # Best-effort labeling — never a reason to re-run a done transfer.
-            try:
-                transaction.transaction_type = f"fee_distribute_{request.reason}"[:50]
-                if request.reference_id:
-                    transaction.attached_message = f"ref:{request.reference_id}"
-                db.commit()
-                db.refresh(transaction)
-            except Exception as _label_e:
-                logger.error(f"[FeeLabel] tag commit failed (transfer stands): {_label_e}")
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
+            _booked = lambda: _booking(_txid, _txts)
 
             new_fee_balance = AgentCRUD.get_balance(db, fee_collector_did)
             new_target_balance = AgentCRUD.get_balance(db, request.target_agent_id)
@@ -993,20 +1018,20 @@ async def fee_collector_distribute(
             _idem_complete(db, idempotency_key, _resp.model_dump(mode="json"))
             return _resp
 
+        except move_ids.NotKnown:
+            raise          # 92-CN point 13: the key's record stays as it is; the same key finds the booking later
         except TEGException as e:
+            # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a LATER step threw. 92-CN point 13: the finished
+            # booking is answered (_booked_answer), in all three branches.
             if _moved:
-                # §POCKETBRIDGE5 W-F (Window B): the transfer committed and a
-                # LATER step threw — cache the completed response so a same-key
-                # retry REPLAYS instead of 409-ing pending for 24h.
-                _idem_cache_single(db, idempotency_key, _partial)
-            elif getattr(e, "status_code", None) != HTTP_409_CONFLICT:
+                return FeeCollectorDistributeResponse(**_booked_answer(db, idempotency_key, "fee_collector_distribute", _booked, e))
+            if getattr(e, "status_code", None) != HTTP_409_CONFLICT:
                 _idem_fail(db, idempotency_key, {"status_code": getattr(e, "status_code", None), "detail": str(e)})
             raise
         except ValueError as e:
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return FeeCollectorDistributeResponse(**_booked_answer(db, idempotency_key, "fee_collector_distribute", _booked, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
@@ -1015,9 +1040,8 @@ async def fee_collector_distribute(
             )
         except Exception as e:
             if _moved:
-                _idem_cache_single(db, idempotency_key, _partial)   # W-F Window B
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return FeeCollectorDistributeResponse(**_booked_answer(db, idempotency_key, "fee_collector_distribute", _booked, e))
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             logger.error(f"fee_collector distribute failed: {e}", exc_info=True)
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
@@ -1267,10 +1291,52 @@ async def reward_fund(
         reason=request.reason,
         reference_id=request.reference_id,
     ):
+        def _legs_of(rows):
+            fee_did = SystemConfigCRUD.get_fee_collection_address(db)
+            return [{"source": "fee_collector" if r.sender_agent_id == fee_did else "treasury",
+                     "source_did": r.sender_agent_id, "amount": str(r.amount), "transaction_id": r.transaction_id,
+                     "new_source_balance": str(AgentCRUD.get_balance(db, r.sender_agent_id))} for r in rows]
+
+        def _booked_whole(rows):
+            """92-CN point 13: the answer of a funding whose booked legs add up to the asked amount. Else None."""
+            if sum(r.amount for r in rows) != request.amount:
+                return None
+            return {"_kind": "ok", **RewardFundResponse(
+                status="completed", target_agent_id=request.target_agent_id, total_amount=request.amount,
+                funded_amount=request.amount, shortfall=Decimal("0"), legs=_legs_of(rows),
+                new_target_balance=AgentCRUD.get_balance(db, request.target_agent_id),
+                waterfall_used=_resolve_waterfall_for_reason(db, request.reason), reason=request.reason,
+                reference_id=request.reference_id, timestamp=max(r.timestamp for r in rows),
+            ).model_dump(mode="json")}
+
+        def _booked_part(rows):
+            """92-CN: what is booked of a funding that ended before the whole was: that part."""
+            return {"_kind": "exhausted", **_reward_partial_content(
+                request, _resolve_waterfall_for_reason(db, request.reason), _legs_of(rows), sum(r.amount for r in rows))}
+
+        legs: list = []
+        funded = Decimal("0")
+
+        def _after_booking(why):
+            """92-CN: a step failed after a leg was booked. The answer is what is booked, all of it or a part, never a
+            refusal that says nothing about it."""
+            if funded == request.amount:
+                booked = [leg["transaction_id"] for leg in legs]
+                content = _booked_answer(db, idempotency_key, "reward_fund", lambda: _booked_whole(
+                    [row_again(db, TEGTransaction, i) for i in booked]), why)
+                return RewardFundResponse(**{k: v for k, v in content.items() if k != "_kind"})
+            logger.error(f"[reward_fund] a step failed after {funded} of {request.amount} was booked: "
+                         f"{type(why).__name__}: {why}", exc_info=True)
+            content = _reward_partial_content(request, waterfall, legs, funded)
+            _idem_cache_partial(db, idempotency_key, {"_kind": "exhausted", **content})
+            from fastapi.responses import JSONResponse
+            return JSONResponse(status_code=HTTP_400_BAD_REQUEST, content=content)
+
         try:
             _moved = False
             _cached = _idem_claim(db, idempotency_key, "reward_fund",
-                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason})
+                                  {"target": request.target_agent_id, "amount": str(request.amount), "reason": request.reason},
+                                  answer=_booked_whole, part=_booked_part)
             if _cached is not None:
                 _c = {k: v for k, v in _cached.items() if k != "_kind"}
                 if _cached.get("_kind") == "exhausted":
@@ -1284,8 +1350,6 @@ async def reward_fund(
             target = AgentCRUD.get_or_create(db, request.target_agent_id)
 
             remaining = request.amount
-            funded = Decimal("0")
-            legs: list = []
 
             for source in waterfall:
                 if remaining <= 0:
@@ -1332,6 +1396,8 @@ async def reward_fund(
                             # "reward_dispute_compensation", which the exact-match
                             # classifiers file under TRANSIT (a transfer, not a mint).
                             entry_type=f"reward_{request.reason}"[:48],
+                            transaction_type=f"reward_fund_{request.reason}"[:50],
+                            booked_for=idempotency_key,
                         )
                         break
                     except ValueError as _short:
@@ -1356,26 +1422,13 @@ async def reward_fund(
                     logger.error(f"[RewardFund] leg via {source} status={transaction.status}; skipped")
                     continue
                 _moved = True
-                new_source_balance = AgentCRUD.get_balance(db, sender_did)
-                legs.append({
-                    "source": source,
-                    "source_did": sender_did,
-                    "amount": str(leg_amount),
-                    "transaction_id": transaction.transaction_id,
-                    "new_source_balance": str(new_source_balance),
-                })
+                # 92-CN: the leg is counted the moment it is booked, before any read
+                leg = {"source": source, "source_did": sender_did, "amount": str(leg_amount),
+                       "transaction_id": transaction.transaction_id, "new_source_balance": None}
+                legs.append(leg)
                 funded += leg_amount
                 remaining -= leg_amount
-
-                # Cosmetic reason label — best-effort; the leg accounting is already captured
-                # above, so a failure here loses only the label (not money, not the count) and
-                # the reward keeps funding the remaining legs.
-                try:
-                    transaction.transaction_type = f"reward_fund_{request.reason}"[:50]
-                    db.commit()
-                except Exception as _label_e:
-                    logger.error(f"[RewardFund] leg label commit failed (accounting intact): {_label_e}")
-                    db.rollback()
+                leg["new_source_balance"] = str(AgentCRUD.get_balance(db, sender_did))
 
                 # Emit TokensTransferred event
                 import asyncio
@@ -1442,7 +1495,7 @@ async def reward_fund(
                 # partial legs already committed → cache so a replay never re-pays. V0691 90-SM: nothing at all was paid
                 # → the key is freed, so the same payment asked again after the sources were filled is made
                 if funded > 0:
-                    _idem_complete(db, idempotency_key, {"_kind": "exhausted", **_content})
+                    _idem_complete(db, idempotency_key, {"_kind": "exhausted", **_content}, keep=True)
                 else:
                     _idem_fail(db, idempotency_key, {"status_code": HTTP_400_BAD_REQUEST, "detail": _content["detail"]})
                 return JSONResponse(status_code=HTTP_400_BAD_REQUEST, content=_content)
@@ -1463,21 +1516,18 @@ async def reward_fund(
             _idem_complete(db, idempotency_key, {"_kind": "ok", **_resp.model_dump(mode="json")})
             return _resp
 
+        except move_ids.NotKnown:
+            raise          # 92-CN point 13: whether this leg moved is not known: no partial answer, the record stays pending
         except TEGException as e:
-            # If any leg already committed, cache the partial as COMPLETED (retry replays
-            # the partial, never re-pays) rather than leaving the key 'pending' → 24h 409.
             if _moved:
-                _idem_cache_partial(db, idempotency_key,
-                                    {"_kind": "exhausted", **_reward_partial_content(request, waterfall, legs, funded)})
-            elif getattr(e, "status_code", None) != HTTP_409_CONFLICT:
+                return _after_booking(e)
+            if getattr(e, "status_code", None) != HTTP_409_CONFLICT:
                 _idem_fail(db, idempotency_key, {"status_code": getattr(e, "status_code", None), "detail": str(e)})
             raise
         except ValueError as e:
             if _moved:
-                _idem_cache_partial(db, idempotency_key,
-                                    {"_kind": "exhausted", **_reward_partial_content(request, waterfall, legs, funded)})
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return _after_booking(e)
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,
                 error_code=ErrorCode.SYS_INTERNAL_ERROR,
@@ -1486,10 +1536,8 @@ async def reward_fund(
             )
         except Exception as e:
             if _moved:
-                _idem_cache_partial(db, idempotency_key,
-                                    {"_kind": "exhausted", **_reward_partial_content(request, waterfall, legs, funded)})
-            else:
-                _idem_fail(db, idempotency_key, {"error": str(e)})
+                return _after_booking(e)
+            _idem_fail(db, idempotency_key, {"error": str(e)})
             logger.error(f"reward_fund failed: {e}", exc_info=True)
             raise TEGException(
                 status_code=HTTP_400_BAD_REQUEST,

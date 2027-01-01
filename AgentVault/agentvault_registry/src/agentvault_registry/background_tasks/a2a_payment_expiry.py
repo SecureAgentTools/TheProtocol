@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..database import AsyncSessionLocal as async_session_factory
 from ..models import A2APaymentAuthorization, A2APaymentStatus, Agent
 from ..services import a2a_collect as collect
+from ..services import payee_notice
 
 logger = logging.getLogger(__name__)
 
@@ -211,6 +212,15 @@ def _tell_expired(unused_rows, consumed_rows) -> None:
         logger.debug("[A2APay] expiry notices skipped", exc_info=True)
 
 
+async def _send_payee_notices() -> None:
+    """92-CN point 7: in a session of its own, so that a peer that answers badly never touches the sweep's."""
+    try:
+        async with async_session_factory() as db:
+            await payee_notice.send_due(db)
+    except Exception:  # noqa: BLE001: a notice; the next sweep tries again
+        logger.warning("[A2APay] the notices for payees on other registries were not sent", exc_info=True)
+
+
 HELD_WINDOW = timedelta(seconds=180)      # three sweeps: a kept token never lapses between two of them
 KEEP_PAGE = 500
 KEEP_PAGES = 20
@@ -367,6 +377,7 @@ async def _keep_stopped_tokens(db: AsyncSession, now: datetime) -> Optional[date
         if res.rowcount:
             ended.append((tid, caller, target))
             auth = await db.get(T, tid)
+            await payee_notice.write(db, [(tid, target, auth.amount, auth.currency)], payee_notice.PAYER_REVOKED)
             if _xr.crosses(auth):     # V0686 86-TX: the room the payee's ledger kept for it is given back
                 await _xr.given_up(db, tid)
     if keep or spare or ended:
@@ -452,12 +463,16 @@ async def _expire_stale_tokens():
                 update(A2APaymentAuthorization)
                 .where(*lapses)
                 .values(status=A2APaymentStatus.EXPIRED.value)
-                .returning(A2APaymentAuthorization.caller_did, A2APaymentAuthorization.target_agent_did)
+                .returning(A2APaymentAuthorization.caller_did, A2APaymentAuthorization.target_agent_did,
+                           A2APaymentAuthorization.id, A2APaymentAuthorization.amount, A2APaymentAuthorization.currency)
             )
             consumed_rows = result_consumed.all()
             expired_consumed = len(consumed_rows)
+            # 92-CN point 7: a payee on another registry is told there; written with the lapse, so it is not lost
+            await payee_notice.write(db, [(r[2], r[1], r[3], r[4]) for r in consumed_rows], payee_notice.EXPIRED)
             await db.commit()   # the store reads below hold no transaction open
             _tell_expired(unused_rows, consumed_rows)
+            await _send_payee_notices()
 
             # 2. Recover stale SETTLING tokens (background task died)
             # D1 fix (2026-06-12): `consumed_at < cutoff` is NULL-blind — rows that

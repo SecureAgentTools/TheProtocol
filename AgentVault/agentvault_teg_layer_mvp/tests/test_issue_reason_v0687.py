@@ -120,10 +120,37 @@ def test_an_issue_without_a_reason_leaves_the_column_empty():
     base._run(_with_issues(body))
 
 
+def test_a_mint_whose_teg_stopped_right_after_its_commit_is_answered_under_its_key():
+    """92-UK2: the key's answer is written in the same commit as the units, so a repeat finds it, however soon the TEG stopped."""
+    class Stopped(BaseException):
+        pass
+
+    async def body(eng, Session, issue, events, row):
+        from teg_core_service.api.v1 import endpoints_admin_enhanced as admin
+        key, real = str(uuid.uuid4()), admin.log_transaction
+
+        def gone(*a, **k):
+            raise Stopped()              # the first thing the route does after the units are committed
+        admin.log_transaction = gone
+        try:
+            await issue("5", None, key)
+            raise AssertionError("the TEG did not stop")
+        except Stopped:
+            pass
+        finally:
+            admin.log_transaction = real
+        again = await issue("5", None, key)
+        assert again.new_target_balance == Decimal("5") and again.status == "completed", again
+        with eng.connect() as c:
+            assert c.execute(text("SELECT count(*) FROM teg_transactions WHERE receiver_agent_id = :t"), {"t": TARGET}).scalar() == 1
+    base._run(_with_issues(body))
+
+
 TESTS = [
     test_the_reason_of_an_issue_stays_on_its_row_and_no_event_carries_it,
     test_a_long_reason_is_cut_to_the_column_and_the_units_are_issued,
     test_an_issue_without_a_reason_leaves_the_column_empty,
+    test_a_mint_whose_teg_stopped_right_after_its_commit_is_answered_under_its_key,
 ]
 
 if __name__ == "__main__":

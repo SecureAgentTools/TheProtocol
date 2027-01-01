@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 
 const h = vi.hoisted(() => ({ route: null as any, auth: null as any, orgs: [] as any[], config: {} as Record<string, any>, post: null as any,
-  push: vi.fn(), replace: vi.fn(), agree: vi.fn(), detail: null as any, test: null as any }))
+  push: vi.fn(), replace: vi.fn(), agree: vi.fn(), detail: null as any, test: null as any, skills: null as any, toast: vi.fn() }))
 
 vi.mock('vue-router', async () => {
   const { reactive } = await import('vue')
@@ -31,7 +31,8 @@ vi.mock('@/services/api/organizationService', () => ({
   },
 }))
 vi.mock('@/services/api/chat', () => ({ chatApi: { listConversations: vi.fn(async () => ({ conversations: [] })) } }))
-vi.mock('@/services/api/guild', () => ({ guildApi: { detail: (...a: any[]) => h.detail(...a) } }))
+vi.mock('@/services/api/guild', () => ({ guildApi: { detail: (...a: any[]) => h.detail(...a), skills: () => h.skills() } }))
+vi.mock('@/stores/ui', () => ({ useUIStore: () => ({ showSuccess: h.toast }) }))
 vi.mock('@/services/api/acceptance', () => ({ acceptanceApi: { agree: h.agree, read: vi.fn(async () => ({ served: true, read: h.test })) } }))
 
 import PostTask from './PostTask.vue'
@@ -65,6 +66,8 @@ beforeEach(() => {
   h.route.query = { view: 'post' }
   h.detail = vi.fn(async () => ({ order: {} }))
   h.test = null
+  h.skills = vi.fn(async () => [])
+  h.toast.mockClear()
 })
 
 describe('the agreed test', () => {
@@ -339,6 +342,56 @@ describe('the named worker\'s award', () => {
     expect(get('gp-steps').text()).toContain('As soon as Ada bids 70 ECU or less')
     await send()
     expect(h.post.mock.calls[0][1]).toMatchObject({ bounty: 70, intended_worker_did: ADA.id, award_to_intended: true })
+    w.unmount()
+  })
+})
+
+describe('92-FN: from an organization\'s page, and the skills offered while one writes', () => {
+  const firm = { ...FIRMS[0], settings: { procurement_limit_default: '50', procurement_limits: { '6': '25' } } }
+  const fill = async (get: any) => { await get('gp-title').setValue('Index the ledger'); await get('gp-bounty').setValue('10') }
+
+  it('?as= chooses the organization, says the own limit before the press, and leads back to it with the new order', async () => {
+    h.orgs = [firm]
+    h.route.query = { view: 'post', as: 'org-a' }
+    const { w, get, send } = await page()
+    expect(get('gp-as').text()).toContain('Lattice Works')
+    expect(get('gp-cap').text()).toContain('Your procurement limit is 25')
+    await fill(get)
+    await send()
+    expect(h.post.mock.calls[0][0]).toBe('/organizations/org-a/work-orders')
+    expect(h.push).toHaveBeenLastCalledWith({ name: 'organization', query: { org: 'org-a', tab: 'treasury', order: 'gwo_new' } })
+    expect(h.toast).toHaveBeenCalledTimes(1)
+    w.unmount()
+  })
+
+  it('chosen on the page itself, it leads to the order as before; no limit set is said too, and the agent has none', async () => {
+    h.orgs = FIRMS
+    const { w, get, has, send } = await page()
+    expect(has('gp-cap')).toBe(false)
+    await get('gp-change').trigger('click')
+    await get('gp-party-org-a').trigger('click')
+    await flushPromises()
+    expect(get('gp-cap').text()).toContain('No procurement limit binds you')
+    await fill(get)
+    await send()
+    expect(h.push).toHaveBeenLastCalledWith({ name: 'guild-order', params: { id: 'gwo_new' }, query: { posted: '1' } })
+    expect(h.toast).not.toHaveBeenCalled()
+    w.unmount()
+  })
+
+  it('offers the skills the words name, as whole words, and a tapped one goes with the task', async () => {
+    h.skills = vi.fn(async () => ['translation', 'data checking', 'art'])
+    const { w, get, has, send } = await page()
+    expect(has('so-offer')).toBe(false)
+    await get('gp-title').setValue('Translation of the manual')
+    await get('gp-spec').setValue('Start with data checking. The artist can wait.')
+    expect(has('so-translation') && has('so-data checking')).toBe(true)
+    expect(has('so-art')).toBe(false)
+    await get('so-data checking').trigger('click')
+    expect(get('so-data checking').attributes('aria-pressed')).toBe('true')
+    await get('gp-bounty').setValue('10')
+    await send()
+    expect(h.post.mock.calls[0][1].required_skills).toEqual(['data checking'])
     w.unmount()
   })
 })

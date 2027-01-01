@@ -275,9 +275,12 @@ async def _drop_file(db: AsyncSession, conv: Any, attachment_id: Optional[str]) 
                      {"i": attachment_id, "s": f"gone:{attachment_id}"[:64]})
 
 
-async def _wipe(db: AsyncSession, conv: Any, msg: Any, *, by_key: str, as_: str, reason: str, when: Any) -> None:
+async def _wipe(db: AsyncSession, conv: Any, msg: Any, *, by_key: str, as_: str, reason: str, when: Any,
+                by_author: Optional[bool] = None) -> None:
     """The line's words and every kept copy of them on this registry. The row is locked by the caller. Commits nothing."""
     edits = (await db.execute(select(ChatMessageEdit).where(ChatMessageEdit.message_id == msg.id))).scalars().all()
+    in_turn = sorted(edits, key=lambda e: e.rev)         # each wording with the moment it appeared (92-M2's memory asks)
+    said = list(zip([e.body_before for e in in_turn] + [msg.body], [msg.created_at] + [e.created_at for e in in_turn]))
     texts = [msg.body] + [e.body_before for e in edits]
     moments = [msg.created_at] + [e.created_at for e in edits]
     attachment = (msg.card or {}).get("data", {}).get("attachment_id") if msg.kind == "card" else None
@@ -293,6 +296,10 @@ async def _wipe(db: AsyncSession, conv: Any, msg: Any, *, by_key: str, as_: str,
     await _scrub_notices(db, texts, moments)
     await _scrub_webhooks(db, msg.id)
     await _drop_file(db, conv, attachment)
+    from agentvault_registry.services import memory_store      # V0692 92-M2: an agent's memory keeps no copy either
+    await memory_store.line_erased(db, conversation_id=str(conv.id), message_id=str(msg.id), said=said,
+                                   sender_ptype=msg.sender_ptype, sender_id=msg.sender_id,
+                                   by_author=as_ == "author" if by_author is None else by_author)
 
 
 async def _record(db: AsyncSession, msg: Any, *, actor_type: str, actor_id: str, for_agent: Optional[str] = None) -> None:
@@ -370,8 +377,10 @@ async def _erase_through_host(db: AsyncSession, conv: Any, my_row: Any, message_
     mark = (answer.get("message") or {}).get("erased") or {}
     msg = await _locked(db, conv.id, message_id)
     if msg.erased_at is None:                            # the host's own event may have come first
+        # who the host took the asker for, for the memory's copies: a room's owner who erases another's line is not its author
+        by_author = mark.get("by") == "author" if mark.get("by") else cs.sender_key_of(msg) == cs.principal_key(asker.ptype, asker.sender_id)
         await _wipe(db, conv, msg, by_key=cs.principal_key(actor.ptype, actor.sender_id), as_="author", reason=reason,
-                    when=fev._parse_dt(mark.get("at")) or cs.message_clock())
+                    when=fev._parse_dt(mark.get("at")) or cs.message_clock(), by_author=by_author)
         actor_type, actor_id = recorded_as or (actor.ptype, actor.sender_id)
         await _record(db, msg, actor_type=actor_type, actor_id=actor_id,
                       for_agent=for_agent or (msg.sender_id if recorded_as and msg.sender_ptype == "agent" else None))

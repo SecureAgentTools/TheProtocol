@@ -48,6 +48,9 @@ def test_the_rule_runs_before_anything_is_subscribed():
 
 
 def test_ironhand_identities_reads_this_frames_spire_server():
+    """The list asks through services/agent_spire, which names this frame's own server (V0692 92-CN point 1)."""
     src = MTLS.read_text(encoding="utf-8")
-    assert 'containers.get("agentvault-spire-server")' not in src
-    assert "from ..services.agent_spire import SPIRE_CONTAINER as _spire_container" in src
+    assert "containers.get(" not in src
+    assert "_agent_spire._spire_text(" in ast.get_source_segment(src, _fn(ast.parse(src), "_ironhand_spire_listing"))
+    spire = (MTLS.parents[1] / "services" / "agent_spire.py").read_text(encoding="utf-8")
+    assert "containers.get(SPIRE_CONTAINER)" in ast.get_source_segment(spire, _fn(ast.parse(spire), "_spire_text"))

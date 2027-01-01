@@ -6,6 +6,7 @@ vi.mock('./ui', () => ({ useUIStore: () => ({ showError: vi.fn(), showSuccess: v
 vi.mock('./globalReset', () => ({ globalReset: vi.fn() }))
 
 import { authService } from '@/services/auth'
+import { keptSend } from '@/services/money/keptSend'
 import { SendKey } from '@/services/money/sendOutcome'
 import { useAuthStore } from './auth'
 
@@ -33,6 +34,23 @@ describe('the kept send keys', () => {
     await useAuthStore().logout()
     expect(Object.keys(sessionStorage).filter((k) => k.startsWith('tp.send.'))).toEqual([])
     expect(sessionStorage.getItem('something.else')).toBe('kept')
+  })
+
+  it('go from memory too: the next person in the tab does not ask with them', async () => {
+    const used: string[] = []
+    await expect(keptSend('enforcement.slash', 'who|5', async (k) => { used.push(k); throw new Error('no answer') })).rejects.toThrow()
+    await useAuthStore().logout()
+    await keptSend('enforcement.slash', 'who|5', async (k) => { used.push(k); return 1 })
+    expect(used[1]).not.toBe(used[0])
+  })
+
+  it('are not written back by a press that is still on its way', async () => {
+    let fail!: (e: unknown) => void
+    const going = keptSend('enforcement.slash', 'who|7', () => new Promise<number>((_answer, reject) => { fail = reject }))
+    await useAuthStore().logout()
+    fail(new Error('no answer'))
+    await expect(going).rejects.toThrow()
+    expect(Object.keys(sessionStorage).filter((k) => k.startsWith('tp.send.'))).toEqual([])
   })
 
   it('go also when the server call fails', async () => {

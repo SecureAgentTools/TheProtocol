@@ -6,7 +6,8 @@ public name, by which other registries know the person, is kept those 90 days an
 
 Lines of OurChat are erased for good by the one erase (services/chat_erase), oldest first, each in a transaction of its own.
 Questions and answers on Guild orders are taken back by the route's own function, the pitch of a bid that was not awarded is
-emptied. A seat ends once nothing of its owner is left to erase in that thread, without a line in the room. What the registry
+emptied. The same words on orders of other registries are taken back by the registry that hosts the order, asked by this one.
+A seat ends once nothing of its owner is left to erase in that thread, without a line in the room. What the registry
 keeps for an organization or a listing (identifiers.is_kept_account) is not theirs and is not touched.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import String, and_, cast, func, literal, or_, select, tuple_, union_all, update
+from sqlalchemy import String, and_, cast, column, func, literal, or_, select, table, tuple_, union, union_all, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .. import models
@@ -202,6 +203,49 @@ async def _guild_words(counts: Dict[str, int]) -> None:
         await db.commit()
 
 
+def _words_elsewhere():
+    """(order, host, agent, since when the account is gone) of what a deleted account's agents wrote on orders of other registries,
+    as this registry noted it when it left: their bids and their questions."""
+    A, D = models.Agent, models.Developer
+    bid = table("guild_remote_work", column("order_id"), column("host_registry"), column("bidder_did"), column("words_taken_at"))
+    asked = table("guild_remote_questions", column("order_id"), column("host_registry"), column("asker_did"), column("words_taken_at"))
+    left = union(select(bid.c.order_id, bid.c.host_registry, bid.c.bidder_did.label("did")).where(bid.c.words_taken_at.is_(None)),
+                 select(asked.c.order_id, asked.c.host_registry, asked.c.asker_did).where(asked.c.words_taken_at.is_(None))).subquery()
+    return (select(left.c.order_id, left.c.host_registry, left.c.did, D.anonymized_at.label("gone_at"))
+            .join(A, A.did == left.c.did).join(D, D.id == A.creator_developer_id)
+            .where(D.deletion_status == GONE, not_a_kept_account(A.did))
+            .order_by(left.c.order_id, left.c.host_registry, left.c.did))
+
+
+async def _guild_words_elsewhere(counts: Dict[str, int]) -> None:
+    """The host of each order is asked once for each agent. Without a plain yes it is asked again next cycle, and done without once
+    the account has been anonymized as long as any erase is asked for elsewhere."""
+    from ..routers import guild
+    async with get_db_context() as db:
+        rows = (await db.execute(_words_elsewhere())).all()
+    silent: set = set()
+    for row in rows:
+        try:
+            async with get_db_context() as db:
+                said = "silent" if row.host_registry in silent else await guild.take_words_back_there(
+                    db, row.host_registry, row.order_id, row.did)
+                if said == "silent":
+                    silent.add(row.host_registry)
+                if said != "done" and not (row.gone_at is not None and row.gone_at < _long_ago()):
+                    continue
+                for name, who in (("guild_remote_work", "bidder_did"), ("guild_remote_questions", "asker_did")):
+                    t = table(name, column("order_id"), column("host_registry"), column(who), column("words_taken_at"))
+                    await db.execute(update(t).where(t.c.order_id == row.order_id, t.c.host_registry == row.host_registry,
+                                                     t.c[who] == row.did, t.c.words_taken_at.is_(None))
+                                     .values(words_taken_at=func.now()))
+                await db.commit()
+                counts["words_elsewhere"] += said == "done"
+        except Exception as e:  # noqa: BLE001: one order never stops the next; it is found again next time
+            counts["failed"] += 1
+            logger.warning("[ERASURE] the words on order %s at %s were not taken back: %s: %s", row.order_id, row.host_registry,
+                           type(e).__name__, e)
+
+
 async def _end_seats(counts: Dict[str, int]) -> None:
     """A seat of a deleted person, or of their agent, ends once no line of theirs is left to erase in that thread."""
     D, A, P, C = models.Developer, models.Agent, models.ConversationParticipant, models.Conversation
@@ -267,10 +311,35 @@ async def _free_names(counts: Dict[str, int]) -> None:
         await db.commit()
 
 
+async def _memory(counts: Dict[str, int]) -> None:
+    """V0692 92-M2: the lanes of a deleted account go with all that stands in them."""
+    from . import memory_store
+    async with get_db_context() as db:
+        counts["memory_lanes"] += await memory_store.forget_accounts(db)
+        await db.commit()
+
+
+async def _sessions(counts: Dict[str, int]) -> None:
+    """V0692 92-SP2: what the agents of a deleted account reported about their sessions goes."""
+    from . import agent_sessions
+    async with get_db_context() as db:
+        counts["session_rows"] += await agent_sessions.forget_accounts(db)
+        await db.commit()
+
+
+async def _fit_watches(counts: Dict[str, int]) -> None:
+    """V0692 92-FN: a deleted account's switches for task notices go."""
+    from . import guild_fit_watch
+    async with get_db_context() as db:
+        counts["fit_watches"] += await guild_fit_watch.forget_accounts(db)
+        await db.commit()
+
+
 async def run() -> Dict[str, int]:
     """One pass of the account-deletion worker: the lines, the Guild's words, the seats, then the old public names. Never raises."""
-    counts = {"lines": 0, "questions": 0, "answers": 0, "pitches": 0, "seats": 0, "names": 0, "failed": 0}
-    for part in (_erase_lines, _guild_words, _end_seats, _free_names):
+    counts = {"lines": 0, "questions": 0, "answers": 0, "pitches": 0, "seats": 0, "names": 0, "memory_lanes": 0, "session_rows": 0, "fit_watches": 0,
+              "words_elsewhere": 0, "failed": 0}
+    for part in (_erase_lines, _guild_words, _guild_words_elsewhere, _memory, _sessions, _fit_watches, _end_seats, _free_names):
         try:
             await part(counts)
         except Exception as e:  # noqa: BLE001: the deletion itself is committed; this is tried again next cycle

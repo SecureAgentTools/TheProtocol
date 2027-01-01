@@ -127,7 +127,7 @@ async def transfer_tokens(
     # its stored result whatever the account's state is now (a suspension or a hold placed after it completed does not
     # turn the retry of a finished transfer into a refusal). A check that refuses after the claim frees the key:
     # nothing moved, and the same key goes through once the refusal no longer applies.
-    from .endpoints_treasury import _idem_claim, _idem_complete, _idem_fail, _idem_release
+    from .endpoints_treasury import _booked_answer, _idem_claim, _idem_complete, _idem_fail, _idem_release
     _idem_scoped = None
     if idempotency_key:
         _idem_scoped = f"xfer:{sender_id}:{idempotency_key}"
@@ -138,9 +138,27 @@ async def transfer_tokens(
 
     def _not_known() -> bool:   # V0690 90-HL: with an id, after the move or its COMMIT a failure does not say "nothing moved"
         return request.transaction_id is not None and (_moved or move_ids.commit_sent(db))
+    def _answer(rows):   # V0692 92-CN point 13: a booking whose answer was lost, found by the same key
+        row = rows[0]
+        return TokenTransferResponse(
+            transaction_id=row.transaction_id, status=row.status.value, sender_agent_id=sender_id,
+            receiver_agent_id=request.receiver_agent_id, amount=request.amount, fee_amount=row.fee_amount,
+            new_sender_balance=AgentCRUD.get_balance(db, sender_id), timestamp=row.timestamp,
+            attached_message=row.attached_message, replayed=True if request.transaction_id else None,
+        ).model_dump(mode="json")
+    booking = {}   # 92-CN: the booked row's facts, read before anything else can fail
+
+    def _after_booking(why):   # 92-CN: a step failed after the units moved: the booking answers, never a refusal
+        content = _booked_answer(db, _idem_scoped, "token_transfer", lambda: TokenTransferResponse(
+            transaction_id=booking["transaction_id"], status=booking["status"], sender_agent_id=sender_id,
+            receiver_agent_id=request.receiver_agent_id, amount=request.amount, fee_amount=booking["fee_amount"],
+            new_sender_balance=AgentCRUD.get_balance(db, sender_id), timestamp=booking["timestamp"],
+            attached_message=booking["attached_message"]).model_dump(mode="json"), why)
+        return TokenTransferResponse(**content)
+
     _cached = _idem_claim(db, _idem_scoped, "token_transfer",
                           {"sender": sender_id, "receiver": request.receiver_agent_id,
-                           "amount": str(request.amount)})
+                           "amount": str(request.amount)}, answer=_answer)
     if _cached is not None:
         return TokenTransferResponse(**_cached)
 
@@ -257,8 +275,10 @@ async def transfer_tokens(
             fee_amount=request.fee_amount,   # Bug 2 fix: registry fee passed here; TEG handles atomically
             attached_message=request.message,
             transaction_id=request.transaction_id,
+            booked_for=_idem_scoped,
         )
         _moved = True
+        booking.update(move_ids.facts(transaction))
 
         # Get updated sender balance
         new_sender_balance = AgentCRUD.get_balance(db, sender_id)
@@ -284,6 +304,8 @@ async def transfer_tokens(
     except ValueError as e:
         if _not_known():
             return _single_not_known(db, sender_id, request, _idem_scoped, e)
+        if booking:
+            return _after_booking(e)
         if not _moved:
             _idem_fail(db, _idem_scoped, {"error": str(e)})
         if "Insufficient balance" in str(e):
@@ -299,9 +321,13 @@ async def transfer_tokens(
             error_code=ErrorCode.VALIDATION_INVALID_INPUT,
             message=str(e)
         )
+    except move_ids.NotKnown:
+        raise          # 92-CN point 13 (without an id): the key's record stays as it is
     except TEGException as e:
         if _not_known():
             return _single_not_known(db, sender_id, request, _idem_scoped, e)
+        if booking:
+            return _after_booking(e)
         # V0682 82-FH: the funds hold's database check refused the debit (nothing moved): free the key for a retry
         if not _moved and e.error_code == ErrorCode.BIZ_FUNDS_HELD:
             _idem_fail(db, _idem_scoped, {"error": "agent_funds_held"})
@@ -309,6 +335,8 @@ async def transfer_tokens(
     except Exception as e:
         if _not_known():
             return _single_not_known(db, sender_id, request, _idem_scoped, e)
+        if booking:
+            return _after_booking(e)
         if not _moved:
             _idem_fail(db, _idem_scoped, {"error": str(e)})
         # Log error in production
@@ -446,21 +474,6 @@ async def transfer_to_system(
             fee_amount=Decimal("0")  # No additional fees for system transfers
         )
         
-        # Get updated sender balance
-        new_sender_balance = AgentCRUD.get_balance(db, sender_id)
-        
-        return TokenSystemTransferResponse(
-            transaction_id=transaction.transaction_id,
-            status=transaction.status.value,
-            sender_agent_id=sender_id,
-            system_receiver_id=settings.teg_system_treasury_did,
-            system_account_type=request.system_account_type,
-            amount=request.amount,
-            purpose=request.purpose or "system_fee",
-            new_sender_balance=new_sender_balance,
-            timestamp=transaction.timestamp
-        )
-        
     except TEGException:
         raise   # V0682 82-FH: a 423 from the funds hold's database check stays a 423
     except ValueError as e:
@@ -482,6 +495,22 @@ async def transfer_to_system(
             error_code=ErrorCode.VALIDATION_INVALID_INPUT,
             message="System transfer failed. Please try again."
         )
+
+    # 92-UK2: the units moved. Nothing from here on may answer a refusal (the registry reads a 400 as "nothing moved"): a
+    # failure here is a 500, which it reads as "not known"
+    new_sender_balance = AgentCRUD.get_balance(db, sender_id)
+
+    return TokenSystemTransferResponse(
+        transaction_id=transaction.transaction_id,
+        status=transaction.status.value,
+        sender_agent_id=sender_id,
+        system_receiver_id=settings.teg_system_treasury_did,
+        system_account_type=request.system_account_type,
+        amount=request.amount,
+        purpose=request.purpose or "system_fee",
+        new_sender_balance=new_sender_balance,
+        timestamp=transaction.timestamp
+    )
 
 
 @router.get(

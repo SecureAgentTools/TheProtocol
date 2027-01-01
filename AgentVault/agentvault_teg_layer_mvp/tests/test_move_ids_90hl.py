@@ -31,8 +31,9 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import psycopg2
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Session
 
 sys.path.insert(0, "/app")
 
@@ -493,9 +494,22 @@ def test_a_twin_that_ran_through_after_our_failure_is_not_announced_again():
 GONE = OperationalError("select", {}, Exception("server closed the connection unexpectedly"))
 
 
+@event.listens_for(Session, "after_flush")
+def _balances_written(session, context):
+    if any(isinstance(o, AgentTEGProfile) for o in session.dirty):
+        session.info["balances_written"] = True
+
+
+@event.listens_for(Session, "after_commit")
+@event.listens_for(Session, "after_rollback")
+def _transaction_over(session):
+    session.info.pop("balances_written", None)
+
+
 def moving(session) -> bool:
-    """The commit that moves balances, and not the key's or the profile's before it."""
-    return any(isinstance(o, AgentTEGProfile) for o in session.dirty)
+    """The commit that moves balances, and not the key's or the profile's before it. They may be written already when it
+    comes: note_booking reads the key's record under its lock, which writes what the session holds first (92-CN)."""
+    return bool(session.info.get("balances_written")) or any(isinstance(o, AgentTEGProfile) for o in session.dirty)
 
 
 def lost_at_commit(session, done: bool, then=None):

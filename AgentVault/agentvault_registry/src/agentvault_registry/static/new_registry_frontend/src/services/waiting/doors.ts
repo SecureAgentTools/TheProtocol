@@ -51,6 +51,9 @@ export function doorOf(row: WaitingRow, inPocket: boolean): WaitingDoor {
       return desk({ path: '/organization', query: { org, tab: 'look' } })
     case 'staking':
       return here(inPocket ? { path: '/pocket/home', query: { sheet: 'stake' } } : { path: '/locks' })
+    case 'memory':
+      // V0692 92-M4: one proposal, old and new side by side
+      return desk({ name: 'memory-proposal', params: { id } })
     case 'payments':
       // 91-PD: the payments of the agent that pays, open on My agents ("Pay" and "Do not pay" stand on the row itself too)
       return desk({ path: '/my-agents', query: { payments: row.opens.act_as || '1' } })

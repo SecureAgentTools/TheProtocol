@@ -36,12 +36,16 @@ export type OtherParty =
   | { kind: 'system' }
   | { kind: 'elsewhere' }      // an arrival whose payer the answer does not name
   | { kind: 'returned' }       // came back from another registry
+  | { kind: 'exchange' }       // arrived through the currency exchange, payer not known
   | { kind: 'none' }
 
 export function otherParty(tx: TEGTransaction, me: Me): OtherParty {
   const way = direction(tx, me)
   if (way === 'none') return { kind: 'none' }
   if (way === 'out') return tx.receiver_agent_id ? { kind: 'id', id: tx.receiver_agent_id } : { kind: 'none' }
+  // 92-FX: the ledger's sender of these is the exchange's own account (or the router), which did not pay
+  if ((tx.transaction_type || '').toLowerCase() === 'fx_fx_swap_refund') return { kind: 'returned' }
+  if (tx.arrival?.via === 'exchange') return tx.arrival.payer ? { kind: 'id', id: tx.arrival.payer } : { kind: 'exchange' }
   if ((tx.transaction_type || '').toLowerCase() === 'cross_teg_receive') {
     if (tx.sender_agent_id === RETURNED_FROM) return { kind: 'returned' }
     if (tx.sender_agent_id === me) return tx.arrival?.payer ? { kind: 'id', id: tx.arrival.payer } : { kind: 'elsewhere' }

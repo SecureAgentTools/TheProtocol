@@ -17,6 +17,7 @@ from typing import Any, Dict, List
 import pytest
 
 from agentvault_registry.agent_authz import BASE_PERMISSIONS, ROLE_PERMISSIONS
+from agentvault_registry.api_tests.contracts import mcp_switches
 from agentvault_registry.api_tests.contracts import earned_admin_dev
 from agentvault_registry.api_tests.contracts import earned_ad_permission_who as P
 from agentvault_registry.api_tests.contracts import who_may_rows as WM
@@ -371,3 +372,14 @@ def test_the_route_reader_finds_a_permission_and_tells_two_apart():
 def test_a_refused_control_with_the_status_but_another_reason_is_red(tool):
     row = _run(World(**{f"{tool}_control_other_reason": True}))[P.control_row(tool)]
     assert not _ok(row) and "does not say" in str(row.get("fail_reason")), row
+
+
+@pytest.mark.parametrize("tool", ["lockUnits", "tegLockDirect"])
+def test_where_the_run_knows_that_staking_is_off_the_two_rows_are_not_measured(tool):
+    held = mcp_switches._TARGET.set({"staking_enabled": False})
+    try:
+        out = _run(World(switched={tool: "before"}))
+    finally:
+        mcp_switches._TARGET.reset(held)
+    for name in (P.refusal_name(tool), P.control_row(tool)):
+        assert "switched off on this registry, before its permission" in str(out[name].get("skip_reason")), out[name]

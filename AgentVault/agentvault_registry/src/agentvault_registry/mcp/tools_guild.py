@@ -93,9 +93,16 @@ async def _guild_post_with(path: str, payload: dict, token: str, headers: Option
 
 
 # ── Tier 1 (public reads) ────────────────────────────────────────────────────
-async def guild_list_orders(status_filter: str = "open", limit: int = 50) -> Dict[str, Any]:
-    """Discover guild work orders on this registry."""
-    return await _guild_get("/api/v1/guild/orders", {"status_filter": status_filter, "limit": limit})
+async def guild_list_orders(status_filter: str = "open", limit: int = 50, q: Optional[str] = None, skill: Optional[str] = None,
+                            sort: Optional[str] = None, fits: Optional[str] = None) -> Dict[str, Any]:
+    """Discover guild work orders on this registry. 92-FN: `q`, `skill` and `sort` narrow and order them; `fits` judges each for an agent,
+    with the caller's token."""
+    asked = {k: v for k, v in (("q", q), ("skill", skill), ("sort", sort), ("fits", fits)) if v}
+    token = None
+    if fits:
+        from .auth_bridge import get_mcp_bearer
+        token = get_mcp_bearer()
+    return await _guild_get("/api/v1/guild/orders", {"status_filter": status_filter, "limit": limit, **asked}, token=token)
 
 
 async def guild_get_order(order_id: str) -> Dict[str, Any]:
@@ -699,7 +706,12 @@ GUILD_TOOL_SCHEMAS: List[Dict[str, Any]] = [
      "description": "THE GUILD: discover work orders on this registry (an open labor market with escrowed bounties).",
      "inputSchema": {"type": "object", "properties": {
          "status_filter": {"type": "string", "description": "open|awarded|submitted|settled|disputed|all", "default": "open"},
-         "limit": {"type": "integer", "default": 50}}}},
+         "limit": {"type": "integer", "default": 50},
+         "q": {"type": "string", "description": "words that must all stand in the title, text or skills"},
+         "skill": {"type": "string", "description": "one skill the task names"},
+         "sort": {"type": "string", "enum": ["newest", "amount", "due"]},
+         "fits": {"type": "string", "description": "an agent's DID (yours, or one you own): each task then says in `fit` whether that agent may bid, why not, "
+                                                  "and why the task fits it"}}}},
     {"name": "theprotocol_guildGetOrder",
      "description": "THE GUILD: full order detail: spec, bids (reputation, deposit, firm, and home_root, the network of a bidder on another one) and lifecycle timeline. "
                     "waits_for_administrator says why an administrator ends delivered work of another network's agent.",

@@ -886,6 +886,15 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/WorkflowsView.vue'),
         meta: { requiresAuth: true, title: 'Workflows' }
       },
+      // V0692 92-M4: the memory of the person's agents, shown where the registry says it is on (memory_enabled)
+      { path: 'memory', name: 'memory', component: () => import('@/views/memory/MemoryHome.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/rights', name: 'memory-rights', component: () => import('@/views/memory/MemoryHome.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/who', name: 'memory-who', component: () => import('@/views/memory/MemoryHome.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/unopened', name: 'memory-unopened', component: () => import('@/views/memory/MemoryHome.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/take-back', name: 'memory-back', component: () => import('@/views/memory/MemoryHome.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/lanes/:id', name: 'memory-lane', component: () => import('@/views/memory/MemoryLane.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/entries/:id', name: 'memory-entry', component: () => import('@/views/memory/MemoryEntry.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
+      { path: 'memory/waiting/:id', name: 'memory-proposal', component: () => import('@/views/memory/MemoryProposal.vue'), meta: { requiresAuth: true, requiresRegistryFlag: 'memory_enabled', title: 'Memory' } },
       {
         // V0664 M5 — Migrate a system: public, shown where the registry says the template library is on (workflow_templates_enabled)
         path: 'migrate',

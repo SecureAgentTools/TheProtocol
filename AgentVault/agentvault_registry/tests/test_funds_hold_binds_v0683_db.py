@@ -537,12 +537,12 @@ async def test_a_lock_slash_releases_its_locks_once_while_two_decisions_run_it(w
     paused, go, real = asyncio.Event(), asyncio.Event(), w.client.unlock_tokens
     asked = []
 
-    async def unlock(did, amount):
+    async def unlock(did, amount, transaction_id=None):
         asked.append(D(str(amount)))
         if len(asked) == 1:
             paused.set()
             await go.wait()
-        return await real(did, amount)
+        return await real(did, amount, transaction_id=transaction_id)
 
     monkeypatch.setattr(w.client, "unlock_tokens", unlock)
 
@@ -563,6 +563,38 @@ async def test_a_lock_slash_releases_its_locks_once_while_two_decisions_run_it(w
     assert await _locks(w, d) == [(D(78), True)]
     assert (a["slashed"], b["slashed"]) == (20, 20), (a, b)
     assert w.teg.total() == before
+
+
+async def test_the_agents_row_is_held_wherever_the_steps_row_is(wf, monkeypatch):
+    """V0692 92-CN: every release takes the agent's row before the step's row, also in the moves after its commit and for a
+    record found at the start; two decisions otherwise wait for each other and the database ends one of them."""
+    from agentvault_registry.services import slash_order
+    from agentvault_registry.services.force_unstake import get_force_unstake_service
+    w = wf
+    ids = await _seed(w)
+    d = ids.did
+    await _money(w, d, locked=100)
+    aid = await _action(w, d, 20, kind="slash_stake")
+    real, held = slash_order.move_to_treasury, []
+
+    async def move(did, amount, **kw):
+        async with w.maker() as other:
+            try:
+                await other.execute(text("SELECT id FROM agents WHERE did = :d FOR NO KEY UPDATE NOWAIT"), {"d": d})
+                held.append(False)
+            except Exception:  # noqa: BLE001 - the row is taken: the database says so
+                held.append(True)
+            await other.rollback()
+        return slash_order.Receive(False, True, "no answer") if len(held) < 3 else await real(did, amount, **kw)
+
+    monkeypatch.setattr(slash_order, "move_to_treasury", move)
+
+    for _ in range(2):      # the first releases and moves; the second finds its record and asks the moves again
+        async with w.maker() as s:
+            await get_force_unstake_service().force_unstake_for_slash(
+                db=s, agent_did=d, required_amount=20, enforcement_action_id=aid, reason="test")
+
+    assert len(held) >= 3 and all(held), held
 
 
 async def test_a_step_another_slash_recorded_under_the_same_key_is_not_this_slashs_step(wf):
@@ -623,8 +655,8 @@ async def test_a_step_another_slash_records_while_the_locks_are_released_gets_no
     key = f"slash-{aid}-stake"
     unlock = w.client.unlock_tokens
 
-    async def unlock_and_meet(did, amount):
-        got = await unlock(did, amount)
+    async def unlock_and_meet(did, amount, transaction_id=None):
+        got = await unlock(did, amount, transaction_id=transaction_id)
         async with w.maker() as other:
             await other.execute(text(
                 "INSERT INTO slash_steps (key, slash_ref, agent_did, source, amount, planned, done) VALUES "
@@ -1010,12 +1042,12 @@ async def test_a_stop_after_a_partial_release_keeps_its_record_and_the_next_deci
     before = w.teg.total()
     real, asked = w.client.unlock_tokens, []
 
-    async def unlock(did, amount):
+    async def unlock(did, amount, transaction_id=None):
         asked.append(D(str(amount)))
         if len(asked) == 2:                 # the second position: the TEG refuses, and the decision's lock ends
             await _kill_the_lock(w, f"enforcement-{aid}")
             raise TEGClientError("the TEG is unavailable")
-        return await real(did, amount)
+        return await real(did, amount, transaction_id=transaction_id)
 
     monkeypatch.setattr(w.client, "unlock_tokens", unlock)
     resp = await _approve(w, ids, aid)

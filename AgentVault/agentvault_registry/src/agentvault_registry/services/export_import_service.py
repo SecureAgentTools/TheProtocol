@@ -577,16 +577,18 @@ class ExportImportService:
     
     # ===== UTILITY METHODS =====
     
-    def _sanitize_configuration(self, config: Optional[Dict]) -> Dict:
+    def _sanitize_configuration(self, config: Optional[Dict], path: tuple = ()) -> Dict:
         """Remove sensitive fields from configuration"""
         if not config:
             return {}
         
         sanitized = {}
         for key, value in config.items():
-            if not any(sensitive in key.lower() for sensitive in self.SENSITIVE_FIELDS):
+            # V0692 92-M5: a role's name is no field's name: a role called "secretary" stays
+            named_role = path == ("artifacts", "roles")
+            if named_role or not any(sensitive in key.lower() for sensitive in self.SENSITIVE_FIELDS):
                 if isinstance(value, dict):
-                    sanitized[key] = self._sanitize_configuration(value)
+                    sanitized[key] = self._sanitize_configuration(value, path + (key,))
                 else:
                     sanitized[key] = value
         return sanitized

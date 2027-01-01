@@ -1045,6 +1045,23 @@ def check_agent_spire_entry(agent_did: str) -> Optional[str]:
     return entry_ids[0] if entry_ids else None
 
 
+def spire_entry_known(agent_did: str) -> Optional[bool]:
+    """V0692 92-CN point 1: True or False where this registry's identity server answered whether the agent has an entry;
+    None where it has none to ask (an operator), or the question got no answer. `check_agent_spire_entry` reads all of
+    these as "not found", which is right for registering again and wrong for showing."""
+    if ironhand_mode() == "proxy":
+        return None
+    try:
+        exit_code, stdout = _spire_text(["entry", "show", "-spiffeID", _build_spiffe_id(agent_did)])
+    except Exception:  # noqa: BLE001 — no answer
+        return None
+    if exit_code != 0:
+        return None
+    if re.search(r"Entry ID\s*:\s*\S+", stdout):
+        return True
+    return False if "Found 0 entries" in stdout else None
+
+
 def get_spire_entry_count() -> int:
     """Get the total number of SPIRE entries (for benchmarking).
 

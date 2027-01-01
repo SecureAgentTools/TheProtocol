@@ -172,7 +172,7 @@ class TegClient:
     async def get_balances_admin(self, did):
         return self.teg.liquid.get(did, D(0)), self.teg.locked.get(did, D(0))
 
-    async def unlock_tokens(self, did, amount):
+    async def unlock_tokens(self, did, amount, transaction_id=None):
         amount = D(str(amount))
         assert self.teg.locked.get(did, D(0)) >= amount, (did, amount)
         self.teg.locked[did] -= amount

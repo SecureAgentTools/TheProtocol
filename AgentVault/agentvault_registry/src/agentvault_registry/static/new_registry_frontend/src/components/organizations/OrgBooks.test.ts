@@ -69,6 +69,16 @@ describe('the org Books with payments from another registry', () => {
     expect(second.find('.ob-memo').text()).toBe("the payer's note: thank you")
   })
 
+  it('says of a payment through the exchange what was sent, and never that an unknown payer is from another registry', async () => {
+    const through = { via: 'exchange', sent_amount: '1', sent_currency: 'AVTA', rate: '0.5' }
+    const w = await books([came({ ...through, memo: null, work: null }),
+      came({ counterparty: null, registry: null, memo: null, work: null, ref: 'tr-2', via: 'exchange' })])
+    const [first, second] = w.findAll('tbody tr')
+    expect(first.find('.ob-cp').text()).toContain('from Sandbox Beta')
+    expect(first.find('.ob-cp').text()).toContain('sent 1 AVTA at a rate of 0.5, through the exchange')
+    expect(second.find('.ob-cp').text()).toBe('through the exchange')
+  })
+
   it('says that payments are missing when the ledger could not be read, over an empty list too', async () => {
     const w = await books([], { ledger_unread: true })
     expect(w.find('[data-testid="ob-ledger-unread"]').exists()).toBe(true)

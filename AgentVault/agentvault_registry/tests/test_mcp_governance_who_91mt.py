@@ -30,8 +30,8 @@ def _answer(payload):
 
 
 class _World:
-    def __init__(self, lie="", mode="lock", member=False, second=True):
-        self.lie, self.mode, self.member, self.second = lie, mode, member, second
+    def __init__(self, lie="", mode="lock", member=False, second=True, grant="ok"):
+        self.lie, self.mode, self.member, self.second, self.grant, self.roles = lie, mode, member, second, grant, []
         self.status, self.votes, self.calls = "VOTING", [], []
 
     def _how(self, kind):
@@ -60,6 +60,13 @@ class _World:
         if args["method"] == "POST" and path == "/api/v1/governance/proposals":
             assert who == "jwt-s"
             st, body = 201, {"id": 77}
+        elif args["method"] == "POST" and path == f"/api/v1/agents/{DIDS['jwt-x']}/authz/roles":
+            assert who == OTHER_DEV, "that agent's own developer gives the role"
+            if self.grant == "refused":
+                st, body = 403, {"detail": "no"}
+            else:
+                self.roles.append(args["body"]["role"])
+                st, body = 201, {"role": args["body"]["role"]}
         elif path == "/api/v1/membership/me":
             assert who == OTHER_DEV, "that developer reads its own membership"
             st, body = (503, {"detail": "down"}) if self.lie == "membership_unread" else (200, {"is_member": self.member})
@@ -73,6 +80,11 @@ class _World:
         me = DIDS.get(args.get("agent_jwt", ""))
         if args.get("agent_jwt") == "jwt-x":
             assert jwt == OTHER_DEV, (tool, jwt)
+        if tool == "theprotocol_whatMayIDo":
+            may = "governor" in self.roles and self.grant != "never_shown"
+            return ok({"effective_permissions": ["units.hold"] + (["gov.vote"] if may else [])})
+        if args.get("agent_jwt") == "jwt-x" and tool in (P.VOTE, P.TALLY) and "governor" not in self.roles:
+            return False, _answer({"error": "Error: HTTP 403: Agent lacks required permission: gov.vote"}), "403"
         if tool == "theprotocol_getPublicRegistryConfig":
             return ok({"governance_weight_mode": self.mode})
         if tool == P.VOTE:
@@ -174,3 +186,10 @@ def test_without_a_second_developer_the_rows_stand_with_the_reason(monkeypatch):
     for tool in (P.VOTE, P.TALLY):
         assert "no invite here" in str(_who(out, tool).get("skip_reason")), (tool, _who(out, tool))
     assert out[P.TALLY].get("healthy") is True
+
+
+@pytest.mark.parametrize("grant, words", [("refused", "could not be given"), ("never_shown", "does not hold gov.vote")])
+def test_an_agent_that_could_not_be_given_gov_vote_leaves_both_rows_unmeasured(grant, words, monkeypatch):
+    out = _run(_World(grant=grant), monkeypatch)
+    for tool in (P.VOTE, P.TALLY):
+        assert words in str(_who(out, tool).get("skip_reason")), _who(out, tool)

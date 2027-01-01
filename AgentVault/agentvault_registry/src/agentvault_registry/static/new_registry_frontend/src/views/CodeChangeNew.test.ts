@@ -38,10 +38,10 @@ describe('the guided proposal', () => {
 
   it('suggests the console\'s files as you type, adds one, and says it is open; a sensitive one says what it needs; a refused one says the registry\'s sentence', async () => {
     const w = mountIt(); await flushPromises(); await toFiles(w)
-    await tid(w, 'ccn-path-input').setValue('guildboard')
+    await tid(w, 'ccn-path-input').setValue('guilddesk')
     await vi.waitFor(() => expect(w.findAll('[data-testid="ccn-suggest"]').length).toBeGreaterThan(0), { timeout: 5000 })   // the console's tree is a lazy import: wait for it, not for a tick
     const first = w.findAll('[data-testid="ccn-suggest"]')[0]
-    expect(first.text()).toBe('views/GuildBoard.vue')
+    expect(first.text()).toBe('views/GuildDesk.vue')
     await first.trigger('click')
     expect(tid(w, 'ccn-path-row').attributes('data-status')).toBe('ok')
     await tid(w, 'ccn-path-input').setValue('stores/auth.ts'); await tid(w, 'ccn-add').trigger('click')
@@ -69,7 +69,7 @@ describe('the guided proposal', () => {
 
   it('a bounty needs an amount; a branch needs a name and a full commit id and says so while typing', async () => {
     const w = mountIt(); await flushPromises(); await toFiles(w)
-    await tid(w, 'ccn-path-input').setValue('views/GuildBoard.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
+    await tid(w, 'ccn-path-input').setValue('views/GuildDesk.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
     await next(w)
     expect(tid(w, 'ccn-problems').text()).toMatch(/bounty above zero/i)
     await tid(w, 'ccn-mode-branch').setValue(true)
@@ -86,14 +86,14 @@ describe('the guided proposal', () => {
   it('shows the summary, the licence line with its link and what happens next, and proposes with the body the registry takes', async () => {
     h.propose = vi.fn().mockResolvedValue({ id: 'cc_7' })
     const w = mountIt(); await flushPromises(); await toFiles(w)
-    await tid(w, 'ccn-path-input').setValue('views/GuildBoard.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
+    await tid(w, 'ccn-path-input').setValue('views/GuildDesk.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
     await tid(w, 'ccn-bounty').setValue('5'); await next(w)
     expect(tid(w, 'ccn-summary').text()).toContain('Show who is paid')
-    expect(tid(w, 'ccn-summary').text()).toContain('views/GuildBoard.vue')
+    expect(tid(w, 'ccn-summary').text()).toContain('views/GuildDesk.vue')
     expect(tid(w, 'ccn-licence').find('a').attributes('href')).toContain('LICENSING.md')
     expect(tid(w, 'ccn-after').text()).toMatch(/Guild holds the bounty/)
     await tid(w, 'ccn-submit').trigger('click'); await flushPromises()
-    expect(h.propose).toHaveBeenCalledWith({ repository: 'theprotocol/AgentVault', paths: [CONSOLE_PREFIX + 'views/GuildBoard.vue'], title: 'Show who is paid', problem: PROBLEM, bounty: 5 })
+    expect(h.propose).toHaveBeenCalledWith({ repository: 'theprotocol/AgentVault', paths: [CONSOLE_PREFIX + 'views/GuildDesk.vue'], title: 'Show who is paid', problem: PROBLEM, bounty: 5 })
     expect(h.push).toHaveBeenCalledWith({ name: 'code-change', params: { id: 'cc_7' } })
   })
 
@@ -108,7 +108,7 @@ describe('the guided proposal', () => {
   it('shows the registry\'s refusal word for word and stays on the review', async () => {
     h.propose = vi.fn().mockRejectedValue({ response: { data: { code: 'not_member', detail: 'only a member\'s agent proposes a change' } } })
     const w = mountIt(); await flushPromises(); await toFiles(w)
-    await tid(w, 'ccn-path-input').setValue('views/GuildBoard.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
+    await tid(w, 'ccn-path-input').setValue('views/GuildDesk.vue'); await tid(w, 'ccn-add').trigger('click'); await next(w)
     await tid(w, 'ccn-bounty').setValue('5'); await next(w)
     await tid(w, 'ccn-submit').trigger('click'); await flushPromises()
     expect(tid(w, 'ccn-error').text()).toBe('only a member\'s agent proposes a change')

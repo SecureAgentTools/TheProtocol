@@ -57,7 +57,7 @@ DOORS: Dict[Place, Door] = {
     (_TEG, "_teg_transfer_run"): Door(TOOL, "transferUnits"),
     ("mcp/tools_agent.py", "transfer_tokens"): Door(TOOL, "transferUnits"),
     ("mcp/tools_agent.py", "smart_send_tool"): Door(TOOL, "smartSend"),
-    (_TEG, "transfer_teg_to_system"): Door(TOOL, "tegSystemTransfer"),
+    (_TEG, "_transfer_to_system"): Door(TOOL, "tegSystemTransfer"),
     ("routers/guild.py", "_post_order"): Door(TOOL, "guildPostOrder"),
     ("routers/guild.py", "_raise_order"): Door(TOOL, "guildChangeOrder"),      # 91-OR: the raise, through its tool since 91-BD
     ("routers/contracts_v2.py", "accept_as"): Door(TOOL, "createContract"),
@@ -73,7 +73,7 @@ DOORS: Dict[Place, Door] = {
     ("routers/teg_transactions.py", "_run_batch_transfers"): Door(ROUTE, "POST /api/v1/teg/batch-transfer"),
     ("routers/contracts.py", "_do_accept"): Door(ROUTE, "POST /api/v1/contracts/{id}/accept"),
     ("routers/flare_shop.py", "_charge_buyer"): Door(ROUTE, "POST /api/v1/flare-shop/purchase"),
-    ("routers/exchange.py", "passport_place_order"): Door(ROUTE, "POST /api/v1/agora/passport/orders"),
+    ("routers/exchange.py", "_passport_order"): Door(ROUTE, "POST /api/v1/agora/passport/orders"),
     (_TEG, "_flush"): Door(NOT, why="the bulk lane under the transfer route: it runs only where TEG_BULK_PROXY_BACKEND names it, "
                                     "and the transfer route's own gate is the one transferUnits meets"),
     ("services/teg_stream_proxy.py", "_process_batch"): Door(NOT, why="the stream lane under the transfer route: as the bulk lane, "

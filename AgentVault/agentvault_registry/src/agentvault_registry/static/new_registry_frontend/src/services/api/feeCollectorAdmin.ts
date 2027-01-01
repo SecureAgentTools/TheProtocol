@@ -117,9 +117,9 @@ class FeeCollectorAdminService {
   }
 
   /** Existing /teg/treasury/mint endpoint — gated by admin_treasury. */
-  async mint(req: MintRequest): Promise<MintResponse> {
+  async mint(req: MintRequest, key: string): Promise<MintResponse> {
     try {
-      const resp = await apiClient.post('/teg/treasury/mint', req)
+      const resp = await apiClient.post('/teg/treasury/mint', req, { headers: { 'Idempotency-Key': key } })
       return resp.data
     } catch (err) {
       console.error('Failed to issue units:', err)
@@ -131,8 +131,8 @@ class FeeCollectorAdminService {
    *  The only rail for this: the treasury is a system account, so a plain
    *  `/teg/transfer` to the treasury DID 404s (PART 5 live API facts). Δ-neutral —
    *  both sides are in circulation, this moves rather than mints. Throws on error. */
-  async receive(req: { source_agent_did: string; amount: string; reason: string; reference_id?: string }): Promise<Record<string, any>> {
-    const resp = await apiClient.post('/teg/treasury/receive', req)
+  async receive(req: { source_agent_did: string; amount: string; reason: string; reference_id?: string }, key: string): Promise<Record<string, any>> {
+    const resp = await apiClient.post('/teg/treasury/receive', req, { headers: { 'Idempotency-Key': key } })
     return resp.data
   }
 

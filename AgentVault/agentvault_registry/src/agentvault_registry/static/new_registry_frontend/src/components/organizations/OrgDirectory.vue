@@ -140,14 +140,20 @@ defineExpose({ loadLocal, loadFederation })
 .odir__sub { font-size: .8rem; text-transform: uppercase; letter-spacing: .06em; opacity: .65; margin: 16px 0 8px; }
 .odir__muted { font-size: .82rem; opacity: .65; margin: 0; }
 .odir__grid { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  /* a card is at least as wide as its row of figures needs: a narrower one let the row run past it */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 316px), 1fr)); }
 .odir__card { border: 1px solid var(--border-color, rgba(128,128,128,.25)); border-radius: 10px; padding: 12px; }
 .odir__card--on { border-color: var(--nc-primary, #4fd8c4); }
 :deep(.odir__body) { display: flex; gap: 10px; min-width: 0; }
-:deep(.odir__settled) { display: grid; gap: 3px; margin-top: 6px; }
+:deep(.odir__settled) { display: grid; gap: 3px; margin-top: 6px; container-type: inline-size; }
 :deep(.odir__srow) { display: grid; grid-template-columns: minmax(84px, 1.3fr) 1fr 1fr; gap: 8px; font-size: .72rem; }
 :deep(.odir__shead) { opacity: .75; font-size: .62rem; text-transform: uppercase; letter-spacing: .06em; }
 :deep(.odir__snone) { grid-column: 2 / -1; }
+/* a phone too narrow for three columns: the name of a row stands above its two figures */
+@container (max-width: 230px) {
+  :deep(.odir__srow) { grid-template-columns: 1fr 1fr; }
+  :deep(.odir__slabel) { grid-column: 1 / -1; }
+}
 :deep(.odir__logo) { flex: 0 0 auto; }
 :deep(.odir__tagline) { font-size: .8rem; color: #e2e8f0; overflow-wrap: anywhere; }
 :deep(.odir__text) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

@@ -104,6 +104,7 @@ from agentvault_registry.mcp.oauth import router as mcp_oauth_router
 # from agentvault_registry.routers.beta_access import router as beta_access_router, beta_access_worker  # DEPRECATED
 from agentvault_registry.routers.funding_requests import agent_router as funding_agent_router, admin_router as funding_admin_router
 from agentvault_registry.routers.a2a_payment import router as a2a_payment_router
+from agentvault_registry.routers.a2a_payment import federation_router as a2a_federation_router
 from agentvault_registry.routers.a2a_collect import router as a2a_collect_router   # V0691 91-PC
 from agentvault_registry.routers.teg_send import router as teg_send_router
 from agentvault_registry.routers.exchange import router as exchange_router  # AGORA (2026-06-12)
@@ -847,6 +848,7 @@ def create_app() -> FastAPI:
     # Federation routers
     app.include_router(federation_peers.router, prefix=settings.API_V1_STR)
     app.include_router(admin_federation.router, prefix=settings.API_V1_STR)
+    app.include_router(admin_federation.partners_router, prefix=settings.API_V1_STR)   # V0692 92-CN point 6
     app.include_router(federation_public.router, prefix=settings.API_V1_STR)  # Public federation endpoints
     app.include_router(frame_documents.router, prefix=settings.API_V1_STR)  # V0677 77-KH: a known frame's public documents, read server-side
     app.include_router(federation_sync.router)  # Federation sync protocol endpoints
@@ -971,6 +973,15 @@ def create_app() -> FastAPI:
     app.include_router(contracts_v2_router.router)
     from agentvault_registry.routers import contract_templates as contract_templates_router
     app.include_router(contract_templates_router.router)
+    # V0692 92-M2: a memory for agents, in lanes (409 while MEMORY_MODE is off)
+    from agentvault_registry.routers import memory as memory_router
+    app.include_router(memory_router.router)
+    app.include_router(memory_router.admin_router)
+    from agentvault_registry.routers import agent_sessions as agent_sessions_router   # 92-SP2
+    app.include_router(agent_sessions_router.router)
+    # V0692 92-M4: what the owner's page of the memory reads
+    from agentvault_registry.routers import memory_page as memory_page_router
+    app.include_router(memory_page_router.router)
     # V0664 "Migrate a system", M4: the migration template library (503 while WORKFLOW_TEMPLATES_ENABLED is off)
     from agentvault_registry.routers import workflow_templates as workflow_templates_router
     app.include_router(workflow_templates_router.router)
@@ -1548,6 +1559,7 @@ def create_app() -> FastAPI:
     app.include_router(funding_agent_router)
     app.include_router(funding_admin_router)
     app.include_router(a2a_payment_router)
+    app.include_router(a2a_federation_router)
     app.include_router(a2a_collect_router)
     app.include_router(teg_send_router)
     logger.info("AVT Funding Request system enabled (/api/v1/funding/*, /api/v1/admin/funding/*) + TEG smart send (/api/v1/teg/send)")
@@ -4701,6 +4713,7 @@ def create_app() -> FastAPI:
     async def public_registry_config():
         """Registry mode configuration. Public — no auth required.
         Used by frontend to conditionally show/hide features based on registry type."""
+        from agentvault_registry.services.memory_store import offered as _memory_offered
         import os as _os
         from agentvault_registry.core.journal import journal_enabled as _journal_enabled
         from agentvault_registry.services.chat_session_invites import enabled as _session_invites_enabled   # V0677 77-SI
@@ -4876,6 +4889,8 @@ def create_app() -> FastAPI:
             # V0677 77-A1: agreed tests on Guild orders and contract milestones (GUILD_ACCEPTANCE_MODE: off | shadow | on, the function the
             # acceptance routes and the gate read; off = the routes answer 403 and the gate reads nothing), so a console offers them only where served
             "guild_acceptance_mode": _acceptance_mode(),
+            # V0692 92-M2: a memory for agents (MEMORY_MODE: off | on, the function its routes read; off = every memory call answers 409)
+            "memory_mode": "on" if _memory_offered() else "off",
             # V0677 77-WF1: may an organization's workflow be made and run here (ORG_WORKFLOWS_ENABLED, off unless set, the function the workflow engine
             # refuses on; off = an organization's workflow is not made or started, and a started run's next step parks), so a console offers it only where served
             "org_workflows_enabled": _org_workflows_enabled(),
@@ -5993,6 +6008,11 @@ def create_app() -> FastAPI:
             else:
                 logger.info("Reactor PeerTrustObserved DISABLED via env var")
 
+            # V0692 92-FX: who paid a payment that arrived through the currency exchange, from the paying network's copied event
+            from agentvault_registry.background_tasks.reactor_fx_arrivals import start as start_reactor_fx_arrivals
+            logger.info("Starting reactor: FxSwapSettled → the payer of an exchange's arrival")
+            asyncio.create_task(start_reactor_fx_arrivals())
+
             if os.getenv("REACTOR_CROSS_FRAME_REFUNDED_ENABLED", "true").lower() == "true":
                 from agentvault_registry.background_tasks.reactor_cross_frame_refunded import (
                     start as start_reactor_cross_frame_refunded,
@@ -6082,6 +6102,14 @@ def create_app() -> FastAPI:
         from agentvault_registry.background_tasks.funds_hold_expiry import funds_hold_expiry_loop
         asyncio.create_task(funds_hold_expiry_loop())
         logger.info("Started funds hold expiry worker")
+
+        # V0692 92-SP2: what an owner's sessions reported is kept for 24 hours; this worker clears it
+        from agentvault_registry.background_tasks.agent_sessions_clear import agent_sessions_clear_loop
+        asyncio.create_task(agent_sessions_clear_loop())
+
+        # V0692 92-FN: tasks of other registries are asked about every ten minutes while an owner's notice is on
+        from agentvault_registry.background_tasks.guild_fit_watch_loop import guild_fit_watch_loop
+        asyncio.create_task(guild_fit_watch_loop())
 
         # V0683 83-DW: a device removal no enrolled device confirmed waits 24 hours; this worker carries it out when due
         from agentvault_registry.background_tasks.device_removal_due import device_removal_due_loop

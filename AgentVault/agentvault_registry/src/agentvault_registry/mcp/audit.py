@@ -112,6 +112,7 @@ _TIER_1_TOOLS = {
     "theprotocol_discoverRegistries",
     "theprotocol_discoverAgents",
     "theprotocol_getAgentProfile",
+    "theprotocol_getAgentEvalResults",
     "theprotocol_getNetworkStats",
     "theprotocol_getLockPayoutTiers",
     "theprotocol_getGovernanceProposals",
@@ -282,6 +283,11 @@ _TIER_2_TOOLS = {
     "theprotocol_sayPaymentDelivered",   # V0691 91-PD
     "theprotocol_getMyPaymentClaims",
     "theprotocol_answerPaymentClaims",
+    "theprotocol_startMemory",           # V0692 92-M2
+    "theprotocol_readMemory",
+    "theprotocol_searchMemory",          # V0692 92-M3
+    "theprotocol_writeMemory",
+    "theprotocol_confirmMemory",
     "theprotocol_payAfterDispute",       # V0691 91-CP
     "theprotocol_letDisputeGo",
     "theprotocol_giveWorkBack",

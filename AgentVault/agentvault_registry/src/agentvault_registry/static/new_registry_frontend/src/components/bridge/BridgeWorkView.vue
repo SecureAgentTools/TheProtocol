@@ -222,7 +222,7 @@ async function refreshRow(kind: Tab, id: string): Promise<void> {
 }
 
 /* §POCKETBRIDGE4 WS-P — guild actions in the expanded detail, gated by the SAME
- * brain Pocket and GuildBoard use (services/guildActions). Additive: every read
+ * brain Pocket and the order page use (services/guildActions). Additive: every read
  * above stays untouched; an action refreshes the detail in place. */
 const { actionLabel, noteText } = useGuildLabels()
 const gOffer = computed(() => actionsFor(detail.value?.order || null, actingDid.value))
@@ -546,7 +546,7 @@ const counts = computed(() => ({
                                     prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
                     <OrderRaise :key="'r:' + detail.order.id" :order="detail.order" :may="gOffer.role === 'poster'" prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
                     <OrderMyBid :key="'b:' + detail.order.id" :order="detail.order" :bid="openBidOf(detail.bids, actingDid)" prefix="bwv" @acted="afterGuildAct" @stale="rereadOrder" />
-                    <!-- §POCKETBRIDGE4: offered actions, same brain as Pocket/GuildBoard. The bid is here; the rest is the desk's
+                    <!-- §POCKETBRIDGE4: offered actions, same brain as Pocket and the order page. The bid is here; the rest is the desk's
                          block, which asks before it pays, awards or takes back -->
                     <div v-if="gOffer.actions.length || gOffer.note" class="bwv-acts" data-testid="bwv-guild-acts">
                       <p v-if="gOffer.note" class="bwv-note">{{ noteText(gOffer) }}</p>

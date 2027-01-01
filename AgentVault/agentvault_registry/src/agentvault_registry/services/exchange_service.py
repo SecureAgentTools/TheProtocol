@@ -1171,6 +1171,18 @@ async def _organization_limits(db: AsyncSession, org_id: str, developer: "Develo
         raise ExchangeError(403, str(exc))
 
 
+async def _leg_moved(db: AsyncSession, leg_key: str, amount: Decimal) -> bool:
+    """Whether the ledger holds this leg of the mover as completed. A read that fails says False: the checks of a first try then
+    stand, and the ledger's own key still guards a repeat."""
+    from agentvault_registry.services.forensic_readers import FrameReaders
+    try:
+        rows = await FrameReaders(db).rows(attached_messages=[f"exref:{leg_key}"])
+        return any(str(r.get("status") or "").lower() == "completed" and Decimal(str(r.get("amount"))) == amount for r in rows)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[AGORA] leg %s: the ledger's row could not be read (%s)", leg_key, type(e).__name__)
+        return False
+
+
 async def treasury_move(
     db: AsyncSession,
     org_id: str,
@@ -1212,15 +1224,6 @@ async def treasury_move(
         raise ExchangeError(404, "listing not found for this organization")
     amt = q18(amount)
     mover = ExchangeMover()
-    bal = await mover.agent_balance(listing.treasury_agent_did)
-    if bal - amt < reserve_floor:
-        raise ExchangeError(
-            409,
-            f"insufficient treasury: balance {bal}, requested {amt}, reserve floor {reserve_floor}",
-        )
-    if action == "transfer":
-        # 90-SM: a sweep stays in the organization (a sibling listing's treasury); a transfer leaves it and asks its limits
-        await _organization_limits(db, org_id, developer, dest_did, amt)
     # Keyless treasury → the only server-authorized mover is the escrow-only exref mover,
     # so hop through @exchange_escrow in two Δ-neutral legs (escrow nets 0). Deterministic
     # base (HTTP Idempotency-Key when present) makes each TEG leg replay-safe on retry: a
@@ -1230,6 +1233,18 @@ async def treasury_move(
     from agentvault_registry.services.idempotency.cache import caller_key, developer_caller
     tail = caller_key(developer_caller(developer.id), idempotency_key) if idempotency_key else "r" + secrets.token_hex(8)
     base = f"treasury.{listing.id}.{action}.{tail}"
+    # 92-UK2: where an earlier try under this key already took the units out of the treasury, the move ends: neither the
+    # balance nor the organization's limits are asked again, or the units would stay in the escrow
+    if not (idempotency_key and await _leg_moved(db, f"{base}:out", amt)):
+        bal = await mover.agent_balance(listing.treasury_agent_did)
+        if bal - amt < reserve_floor:
+            raise ExchangeError(
+                409,
+                f"insufficient treasury: balance {bal}, requested {amt}, reserve floor {reserve_floor}",
+            )
+        if action == "transfer":
+            # 90-SM: a sweep stays in the organization (a sibling listing's treasury); a transfer leaves it and asks its limits
+            await _organization_limits(db, org_id, developer, dest_did, amt)
     await mover.move(
         listing.treasury_agent_did, EXCHANGE_ESCROW_SENTINEL, amt, f"treasury_{action}_out", f"{base}:out"
     )
@@ -1253,6 +1268,8 @@ async def treasury_buyback(
     qty: int,
     limit_price: Decimal,
     developer: "Developer",
+    *,
+    mark: Optional[Callable[[bool], None]] = None,
 ) -> Dict[str, Any]:
     """§V0113 Treasury buyback — the org's own (keyless) treasury bids on its own
     listing. ORG-ADMIN gated (mirrors treasury_move). The treasury_agent_did is
@@ -1279,6 +1296,7 @@ async def treasury_buyback(
         order_type="limit",
         qty=qty,
         price=q18(limit_price),
+        mark=mark,
     )
     o = placed.order
     return {
@@ -1434,6 +1452,7 @@ async def treasury_sell(
     order_type: str = "limit",
     limit_price: Optional[Decimal] = None,
     min_retained: int = 0,
+    mark: Optional[Callable[[bool], None]] = None,
 ) -> Dict[str, Any]:
     """§P1.2 Treasury market-sell — the org's keyless treasury places a SELL on its
     own listing to distribute retained/bought-back shares at market (mirror of
@@ -1472,6 +1491,7 @@ async def treasury_sell(
         order_type=order_type,
         qty=qty,
         price=q18(limit_price) if limit_price is not None else None,
+        mark=mark,
     )
     o = placed.order
     return {
@@ -2385,7 +2405,8 @@ async def _get_or_create_position(db: AsyncSession, listing_id: str, agent_did: 
 
 # ── IPO (fixed-price primary) ────────────────────────────────────────────
 async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int,
-                  admit: Optional[Callable[[Decimal, Optional[str]], Awaitable[Any]]] = None) -> ExchangeIpoPurchase:
+                  admit: Optional[Callable[[Decimal, Optional[str]], Awaitable[Any]]] = None,
+                  mark: Optional[Callable[[bool], None]] = None) -> ExchangeIpoPurchase:
     await _require_venue_open(db)
     listing = await _get_listing(db, listing_ref)
     await ensure_participant(db, agent_did)
@@ -2406,6 +2427,8 @@ async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int,
 
     purchase = ExchangeIpoPurchase(listing_id=listing.id, agent_did=agent_did, qty=qty, amount=amount)
     db.add(purchase)
+    if mark:               # 92-UK2: from here a repeat of the request's key must not run the act again
+        mark(True)
     await db.commit()      # the row, and what the gate took
     await db.refresh(purchase)
 
@@ -2418,6 +2441,8 @@ async def ipo_buy(db: AsyncSession, agent_did: str, listing_ref: str, qty: int,
             return purchase
         purchase.status = "rejected"
         await db.commit()
+        if mark:
+            mark(False)    # nothing moved: the key is given back
         await spend_taken.give_back(taken)
         raise _deposit_failed(e, "launch deposit failed")
 
@@ -2641,6 +2666,7 @@ async def place_order(
     tif: str = "gtc",
     post_only: bool = False,
     admit: Optional[Callable[[Decimal], Awaitable[Any]]] = None,
+    mark: Optional[Callable[[bool], None]] = None,
 ) -> PlacedOrder:
     await _require_venue_open(db)
     listing = await _get_listing(db, listing_ref)
@@ -2776,6 +2802,8 @@ async def place_order(
     if side == "buy":
         # ① durable order row, with what the gate took → ② deposit leg → ③ lock+open+match
         db.add(order)
+        if mark:
+            mark(True)
         await db.commit()
         await db.refresh(order)
         try:
@@ -2789,6 +2817,8 @@ async def place_order(
             order.status = "rejected"
             order.reject_reason = f"deposit failed: {e.detail}"[:255]
             await db.commit()
+            if mark:
+                mark(False)
             await spend_taken.give_back(taken)
             raise _deposit_failed(e, "order deposit failed")
         fills = await _open_funded(db, listing, order, effective_cap)
@@ -2807,6 +2837,8 @@ async def place_order(
         db.add(order)
         await db.flush()
         fills = await _match(db, listing, order, taker_cap=effective_cap)
+        if mark:
+            mark(True)
         await db.commit()
 
     await db.refresh(order)
@@ -3229,7 +3261,8 @@ async def _stop_refused(db: AsyncSession, order_id: str, symbol: str, refusal: H
 
 # ── dividends ─────────────────────────────────────────────────────────────
 async def declare_dividend(
-    db: AsyncSession, developer: Developer, listing_ref: str, per_share: Decimal
+    db: AsyncSession, developer: Developer, listing_ref: str, per_share: Decimal,
+    mark: Optional[Callable[[bool], None]] = None,
 ) -> ExchangeDividend:
     # §BAFIN (2026-10-01): the share-like feature, switchable per registry (core/agora_gate.py)
     from ..core.agora_gate import distributions_enabled, DISTRIBUTIONS_DISABLED_SENTENCE
@@ -3295,6 +3328,8 @@ async def declare_dividend(
             )
         )
     div.total_amount = q18(total)
+    if mark:
+        mark(True)
     await db.commit()
     await db.refresh(div)
     _emit(

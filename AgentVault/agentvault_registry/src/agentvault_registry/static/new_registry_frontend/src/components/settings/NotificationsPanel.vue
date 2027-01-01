@@ -146,6 +146,7 @@ function prettyName(key: string): string {
     'guild.awarded': 'Guild: job awarded to you',
     'guild.verified_paid': 'Guild: work verified & paid',
     'guild.bid_received': 'Guild: bid received on your order',
+    'guild.fits_you': 'Guild: a task fits your agent',
     'guild.work_submitted': 'Guild: work delivered for review',
     'contract.offered': 'Contract offer received',
     'contract.agreed': 'Contract agreed (escrow funded)',

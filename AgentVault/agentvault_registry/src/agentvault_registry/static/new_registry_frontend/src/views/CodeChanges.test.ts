@@ -18,7 +18,7 @@ import CodeChanges from './CodeChanges.vue'
 import { CONSOLE_PREFIX } from '@/services/codeChanges/pathRules'
 
 const rec = (over: Record<string, any> = {}) => ({
-  id: 'cc_1', repository: 'theprotocol/AgentVault', paths: [CONSOLE_PREFIX + 'views/GuildBoard.vue'], title: 'A clearer order page', problem: 'p', mode: 'bounty', branch: null, commit: null,
+  id: 'cc_1', repository: 'theprotocol/AgentVault', paths: [CONSOLE_PREFIX + 'views/GuildDesk.vue'], title: 'A clearer order page', problem: 'p', mode: 'bounty', branch: null, commit: null,
   order_id: 'gwo_1', order_status: 'open', proposer_did: 'did:theprotocol:eu.theprotocol.cloud:0fc15206-ca13-4257-884f-656866dd1bb1', proposer_name: "Ada's builder", proposer_gone: false, sensitive: false, state: 'proposed', acceptance: null, proposal_id: null,
   reviews: [], review_verdict: { approvals: 0, needed: 1, blockers: [], ok: false }, created_at: '2026-11-14T10:00:00Z', ...over })
 const mountIt = () => mount(CodeChanges, { global: { stubs: { Icon: true, CodeChangesTabs: true, RouterLink: { props: ['to'], template: '<a :data-to="JSON.stringify(to)"><slot /></a>' } } } })
@@ -97,7 +97,7 @@ describe('the Code changes page', () => {
   it('invites the first change with an example when there is none, and does not say so over a failed read', async () => {
     let w = mountIt(); await flushPromises()
     expect(tid(w, 'ccl-empty').exists()).toBe(true)
-    expect(tid(w, 'ccl-example').text()).toContain('GuildBoard.vue')
+    expect(tid(w, 'ccl-example').text()).toContain('GuildDesk.vue')
     h.list = vi.fn().mockRejectedValue(new Error('502'))
     w = mountIt(); await flushPromises()
     expect(tid(w, 'ccl-error').exists()).toBe(true)

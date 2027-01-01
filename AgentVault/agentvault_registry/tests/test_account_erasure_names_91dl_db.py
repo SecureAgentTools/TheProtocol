@@ -25,6 +25,15 @@ from agentvault_registry.services import chat_federation as fed  # noqa: E402
 from agentvault_registry.services import chat_service as cs  # noqa: E402
 
 
+@pytest.fixture
+async def guild_work(pair):
+    """The Guild's work elsewhere has no model (migrations 0332 and 0372 make it); the erasure's words step reads it."""
+    async with pair.home() as db:
+        await db.execute(text("CREATE TABLE IF NOT EXISTS guild_remote_work (id BIGSERIAL PRIMARY KEY, order_id VARCHAR(40) NOT NULL, "
+                              "host_registry VARCHAR(500) NOT NULL, bidder_did VARCHAR(255) NOT NULL, words_taken_at TIMESTAMPTZ)"))
+        await db.commit()
+
+
 async def _as_home(w, monkeypatch, coro):
     """A worker of the other registry: its database, its own address."""
     monkeypatch.setattr(database, "AsyncSessionLocal", w.home)
@@ -41,7 +50,7 @@ async def _rename(maker, developer, name):
         await db.commit()
 
 
-async def test_the_host_shows_the_deleted_accounts_present_name(pair, monkeypatch):
+async def test_the_host_shows_the_deleted_accounts_present_name(pair, guild_work, monkeypatch):
     async def relayed(*a):              # the harness keeps no relay record; with it a line that comes back is its sender's own
         return True
     monkeypatch.setattr(fed, "_we_relayed", relayed)
@@ -103,7 +112,7 @@ async def test_a_copy_takes_the_new_name_from_an_event_as_from_a_line(pair, monk
     assert (before, after) == ("max", "Max Renamed")
 
 
-async def test_a_line_that_came_back_without_its_relay_record_is_erased_on_both_sides(pair, monkeypatch):
+async def test_a_line_that_came_back_without_its_relay_record_is_erased_on_both_sides(pair, guild_work, monkeypatch):
     """This harness keeps no relay record, so Ada's own line is a stranger's on her registry's copy."""
     said = await _call(pair, "home", ADA, "POST", f"/api/v1/chat/conversations/{pair.copy}/messages",
                        json={"kind": "text", "body": "zyx Ada wrote this", "client_ref": "ref-ada-91dl-2"})

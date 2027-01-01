@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import bindparam, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from . import arrivals
+from . import arrivals, fx_arrivals
 from .org_room_events import FRAME_CCY
 
 logger = logging.getLogger(__name__)
@@ -176,17 +176,22 @@ async def _arrivals(db: AsyncSession, org_id: str, limit: int) -> Optional[List[
         from .contact_policy import _teg_transactions
         # a treasury is an account the registry keeps itself: it is given a ledger token only for a read that says it is one
         found = await _teg_transactions(agent_id, did, min(limit * 3, _LEDGER_PAGE), purpose=TOKEN_FOR_BALANCE)
-        arrived = [tx for tx in found
-                   if str(tx.get("transaction_type") or "").lower() == "cross_teg_receive" and tx.get("receiver_agent_id") == did]
-        said = await arrivals.shown(db, [tx.get("arrival") for tx in arrived])
+        # from another registry, directly, through the currency exchange or back from it (V0692 92-FX)
+        arrived = [tx for tx in found if tx.get("receiver_agent_id") == did and (
+            str(tx.get("transaction_type") or "").lower() in ("cross_teg_receive", fx_arrivals.CAME_BACK)
+            or fx_arrivals.mark(tx)[0])]
+        said = await arrivals.of_rows(db, arrived)
         rows = []
         for tx, who in zip(arrived, said):
             who = who or {}
             rows.append({"at": _utc(datetime.fromisoformat(str(tx["timestamp"]).replace("Z", "+00:00"))), "source": "ledger",
-                         "kind": "payment.came_back" if tx.get("sender_agent_id") == _RETURNS else "payment.arrived",
-                         "amount": str(tx["amount"]), "currency": FRAME_CCY, "counterparty": who.get("payer"), "memo": who.get("note"),
-                         "ref": str(tx["transaction_id"]), "actor": None, "state": None, "registry": who.get("registry"),
-                         "work": who.get("work")})
+                         "kind": ("payment.came_back" if tx.get("sender_agent_id") == _RETURNS
+                                  or str(tx.get("transaction_type") or "").lower() == fx_arrivals.CAME_BACK else "payment.arrived"),
+                         "amount": fx_arrivals.plain(tx["amount"]), "currency": FRAME_CCY, "counterparty": who.get("payer"),
+                         "memo": who.get("note"), "ref": str(tx["transaction_id"]), "actor": None, "state": None,
+                         "registry": who.get("registry"), "work": who.get("work"),
+                         "via": "exchange" if who.get("via") or str(tx.get("transaction_type") or "").lower() == fx_arrivals.CAME_BACK else None,
+                         "sent_amount": who.get("sent_amount"), "sent_currency": who.get("sent_currency"), "rate": who.get("rate")})
         return rows
     except Exception as e:  # noqa: BLE001  the other two records are still the organization's books
         logger.warning("[org-books] the treasury's list could not be read: %s", type(e).__name__)

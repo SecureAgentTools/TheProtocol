@@ -63,7 +63,14 @@ NEEDS_CODE_BACKLOG = frozenset(_P + n for n in ("listBacklog", "getBacklogItem",
                                                 "scheduleBacklogItem", "dropBacklogItem"))
 
 
+# V0692 92-M2: the memory's tools are listed only where MEMORY_MODE is on (services/memory_store.offered, which its routes read).
+NEEDS_MEMORY = frozenset(_P + n for n in ("startMemory", "readMemory", "searchMemory", "writeMemory", "confirmMemory"))
+
+
 def listed(name: str) -> bool:
+    if name in NEEDS_MEMORY:
+        from ..services import memory_store
+        return memory_store.offered()
     if name in NEEDS_CODE_BACKLOG:
         from ..services import backlog
         return backlog.enabled()

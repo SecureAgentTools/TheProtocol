@@ -17,6 +17,7 @@ from ..services import act_words
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/admin/federation/peers", tags=["Admin — Federation Peers"])
+partners_router = APIRouter(prefix="/admin/federation", tags=["Admin — Federation Peers"])
 
 
 def _now_iso() -> str:
@@ -336,3 +337,46 @@ async def list_all_peer_registries(
             current_page=current_page
         )
     )
+
+
+# ── V0692 92-CN point 6: the ledger's partners, and what was taken off ──
+# What took a partner off, and the act here that adds it again (read by the page).
+_PUT_BACK = {"PeerRegistryDeactivated": "reactivate_peer", "RegistryQuarantined": "lift_quarantine",
+             "FederationLicenseSuspended": "reinstate_licence"}
+
+
+@partners_router.get("/ledger-partners", summary="The ledger's partners beside this registry's active peers")
+async def ledger_partner_list(
+    db: AsyncSession = Depends(get_db),
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_federation")),
+):
+    """
+    The partners the ledger holds (`holds`, null when the ledger cannot be asked), the active peers of this registry it
+    does not hold (`missing`), and what was taken off and not added here since (`taken_off`: when, by what, whether the
+    ledger has answered the removal, and the act that puts it back). Read only; nothing is told to the ledger.
+    """
+    from .. import database
+    from ..background_tasks import teg_partner_keeper as keeper
+    from ..background_tasks.reactor_helpers import partner_note_key, removed_partners
+    from ..services.cloud_provisioner import _safe_name
+    removed = await removed_partners()
+    if removed is None:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="The list of removals cannot be read; try again.")
+    listed = await keeper.ledger_partners()
+    eligible = await keeper.eligible_partners(database.AsyncSessionLocal)
+    peers = {partner_note_key(f"teg-{_safe_name(n or '')}"): (i, n)
+             for i, n in (await db.execute(select(models.PeerRegistry.id, models.PeerRegistry.name))).all()}
+    own, held = listed if listed is not None else (None, None)
+    held_keys = {partner_note_key(t) for t in held or ()}
+    return {
+        "ledger": own,
+        "holds": None if held is None else sorted(held),
+        "missing": None if held is None else [
+            {"teg_id": teg_id, "name": name} for teg_id, name in sorted(eligible.items())
+            if teg_id != own and partner_note_key(teg_id) not in held_keys],
+        "taken_off": [
+            {"teg_id": row.teg_id, "peer_id": peers.get(key, (None, None))[0], "name": peers.get(key, (None, None))[1],
+             "at": row.since.astimezone(timezone.utc).isoformat(),
+             "by": row.by, "heard": row.heard, "put_back": _PUT_BACK.get(row.by)}
+            for key, row in sorted(removed.items(), key=lambda item: item[1].since, reverse=True)],
+    }

@@ -75,6 +75,9 @@ CODE_DISTRIBUTIONS_OFF_PROPOSE = replace(CODE_DISTRIBUTIONS_OFF, also=((403, ("C
 # serves (mcp/tool_switches.py), so a walk meets them only there; a call by name on a target that reports it off is held to the 403
 GUILD_ACCEPTANCE_OFF = Switch("guild_acceptance_mode", "off", ("agreed tests are switched off",), 403,
                               "inline: acceptance.require_acceptance_served")
+# V0692 92-M2: a memory for agents (MEMORY_MODE off | on, off unless set): under off every memory route answers 409 with the switch's
+# word before its body counts (routers/memory.py: a dependency of its own); registry-config reports memory_mode
+MEMORY_OFF = Switch("memory_mode", "off", ("memory_off", "A memory is not offered"), 409, "inline: memory_store.switched_on")
 # V0688 87-FU point 26: the simulation's balance check starts a host container through the docker socket; a registry that holds none refuses 503 with
 # this sentence (routers/admin_simulation.BALANCE_CHECK_NO_SOCKET, before its cache and before any docker call). The state is read from the ADMIN simulation
 # status (`balance_check`: "no_docker_socket" there, "served" where the socket is held; with the console off the status is refused and nothing is switched, as
@@ -107,6 +110,7 @@ SWITCHED_TOOLS: Dict[str, Switch] = {
     "theprotocol_proposeCodeDistributionChange": CODE_DISTRIBUTIONS_OFF_PROPOSE,
     **{f"theprotocol_{n}": GUILD_ACCEPTANCE_OFF for n in ("agreeAcceptanceTest", "fileAcceptanceVerdict", "getAcceptanceTest")},
     "theprotocol_getAdminSimulationAgents": SIM_BALANCE_CHECK_NO_SOCKET,
+    **{f"theprotocol_{n}": MEMORY_OFF for n in ("startMemory", "readMemory", "searchMemory", "writeMemory", "confirmMemory")},
 }
 
 # the route dependencies the request survey reports as SWITCHED, with the config key each one follows
@@ -122,7 +126,7 @@ ADMIN_ONLY_KEYS: Tuple[str, ...] = tuple(k for k, _p, _f in ADMIN_READS)
 KEYS: Tuple[str, ...] = ("staking_enabled", "staking_rewards_enabled", "agora_distributions_enabled",
                          "governance_weight_mode", "governance_presence_mode", "commons_enabled",
                          "token_bridge_enabled", "workflow_templates_enabled",
-                         "code_distributions_enabled", "guild_acceptance_mode", "simulation_balance_check")
+                         "code_distributions_enabled", "guild_acceptance_mode", "simulation_balance_check", "memory_mode")
 
 _TARGET: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("mcp_tester_target_switches",
                                                                                      default=None)

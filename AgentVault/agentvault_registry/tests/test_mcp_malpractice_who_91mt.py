@@ -14,8 +14,12 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import inspect
+
 import pytest
 
+from agentvault_registry.mcp import tools_agent
+from agentvault_registry.routers import contracts_v2
 from agentvault_registry.api_tests.categories.flow_mcp_lifecycle import test_flow_mcp_lifecycle as F
 from agentvault_registry.api_tests.contracts import earned_agent_public as P
 from agentvault_registry.api_tests.contracts import earned_fixtures as ef
@@ -86,6 +90,9 @@ class _World:
                 self.file(me)
             if how == "for_state":
                 return False, _answer({"error": f"Error: HTTP 409: {P.NOT_A_PARTY}"}), "409"
+            if how in ("hidden", "hidden_other"):      # the tool's own read of the contract answers first
+                words = P.NOT_SHOWN if how == "hidden" else "Not Found"
+                return False, _answer({"error": f"Error: createMalpracticeDispute returned HTTP 404: {words}"}), "404"
             text = NEAR_MISS if how == "other_words" else P.NOT_A_PARTY
             return False, _answer({"error": f"Error: HTTP 403: {text}"}), "403"
         if tool == "theprotocol_getDisputeById":
@@ -136,7 +143,7 @@ def test_no_party_files_no_malpractice_dispute_and_the_clients_own_is_judged(mon
 
 
 LIES = [("by_other", "expected"), ("refused_but_done", "BUG-FIND"), ("for_state", "not one of"),
-        ("other_words", "does not say"), ("said_yes", "expected")]
+        ("other_words", "does not say"), ("said_yes", "expected"), ("hidden_other", "does not say")]
 
 
 @pytest.mark.parametrize("lie, said", LIES, ids=[x[0] for x in LIES])
@@ -162,3 +169,25 @@ def test_a_contract_that_cannot_be_read_after_leaves_the_row_unmeasured_not_gree
 def test_where_the_door_is_not_asked_the_row_stands_with_the_reason(world, words, monkeypatch):
     out = _run(_World(**world), monkeypatch)
     assert words in str(_who(out).get("skip_reason")), _who(out)
+
+
+def test_the_reads_404_for_who_is_no_party_passes_because_the_clients_own_dispute_names_the_same_number(monkeypatch):
+    world = _World(lie="hidden")
+    out = _run(world, monkeypatch)
+    assert _who(out).get("healthy") is True and not _who(out).get("skip_reason"), _who(out)
+    filed = [a["contract_id"] for t, a, _ in world.calls if t == P.MALPRACTICE]
+    assert len(filed) == 2 and filed[0] == filed[1] and [d["filer"] for d in world.disputes] == [DIDS["jwt-s"]]
+
+
+def test_the_clients_own_dispute_is_held_to_the_event_the_route_of_the_tool_says(monkeypatch):
+    asked, step = [], ef.step
+
+    async def watched(rpc, parse, tool, *a, **k):
+        if tool == P.MALPRACTICE and k.get("expect_events"):
+            asked.extend(k["expect_events"])
+        return await step(rpc, parse, tool, *a, **k)
+    monkeypatch.setattr(ef, "step", watched)
+    _run(_World(), monkeypatch)
+    tool = inspect.getsource(tools_agent.create_malpractice_dispute)
+    assert 'f"/api/v1/contracts/v2/{seg(cid)}/dispute"' in tool, "the tool files through the spine's route"
+    assert asked == ["ContractDisputed"] and f'cs.emit("{asked[0]}"' in inspect.getsource(contracts_v2.dispute_as)

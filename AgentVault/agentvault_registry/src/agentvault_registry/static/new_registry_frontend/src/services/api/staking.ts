@@ -154,7 +154,7 @@ export class StakingApi {
   async stake(params: {
     amount: string
     lockPeriod?: number // in days
-  }): Promise<{
+  }, key?: string): Promise<{
     positionId: string
     txHash: string
     estimatedApy: number
@@ -163,18 +163,19 @@ export class StakingApi {
     const { data } = await this.client.post('/staking/stake', {
       amount: params.amount,
       lock_period: params.lockPeriod || 0
-    })
+    }, ...(key ? [{ headers: { 'Idempotency-Key': key } }] : []))
     return {
       positionId: data.transaction_id || 'stake-' + Date.now(),
       txHash: data.transaction_id || '',
-      estimatedApy: 10 // Default payout rate
+      estimatedApy: 10, // Default payout rate
+      ...(data.replayed ? { replayed: true } : {})
     }
   }
 
   /**
    * Unlock units
    */
-  async unstake(positionId: string, amount: string = '0'): Promise<{
+  async unstake(positionId: string, amount: string = '0', key?: string): Promise<{
     txHash: string
     amount: string
     rewards: string
@@ -183,11 +184,12 @@ export class StakingApi {
     // its unlock date). Without position_id the server walks the unlocked positions oldest first.
     const body: Record<string, string> = { amount }
     if (positionId) body.position_id = positionId
-    const { data } = await this.client.post('/staking/unstake', body)
+    const { data } = await this.client.post('/staking/unstake', body, ...(key ? [{ headers: { 'Idempotency-Key': key } }] : []))
     return {
       txHash: data.transaction_id || '',
       amount: data.amount || amount,
-      rewards: '0' // Backend doesn't return payouts
+      rewards: '0', // Backend doesn't return payouts
+      ...(data.replayed ? { replayed: true } : {})
     }
   }
 

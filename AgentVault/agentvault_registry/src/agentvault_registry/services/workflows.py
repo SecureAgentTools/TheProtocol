@@ -540,8 +540,15 @@ async def candidates(db: AsyncSession, wid: str, step_key: str, limit: int = 50)
         fails = wr.evaluate(no_price, facts)
         if fails:
             refused += 1
-        elif len(passing) < limit:
+        else:
             passing.append(r["did"])
+    # 92-FN: the agents that have shown this kind of work stand first, by the rule the order's page names them with; the others keep their
+    # order of reputation
+    from agentvault_registry.services import guild_fit
+    index = await guild_fit.word_index(db)
+    what = {"title": step.get("role"), "spec": step.get("spec")}
+    passing.sort(key=lambda did: tuple(-n for n in guild_fit.rank(what, did, index)))
+    passing = passing[:limit]
     return {"step": step_key, "rules": rules, "scope": "agents of this registry only", "passing": passing,
             "refused": refused, "considered": len(rows)}
 
@@ -1170,8 +1177,12 @@ async def post_again(db: AsyncSession, agent, wid: str, step_key: str, *, reques
         await db.execute(text("UPDATE agent_workflow_steps SET parked_reason=NULL, parked_at=NULL WHERE id=:i AND receipt IS NULL"),
                          {"i": s["id"]})
     else:
+        # only the step as it was read: a second press that read it before the first one's write finds another attempt and writes
+        # nothing, so it never unlinks the order the first press just posted
         await db.execute(text("UPDATE agent_workflow_steps SET order_id=NULL, parked_reason=NULL, parked_at=NULL, "
-                              "attempt=COALESCE(attempt, 1) + 1 WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL"), {"i": s["id"]})
+                              "attempt=COALESCE(attempt, 1) + 1 WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL "
+                              "AND COALESCE(attempt, 1)=:n AND order_id IS NOT DISTINCT FROM :o"),
+                         {"i": s["id"], "n": s.get("attempt") or 1, "o": s.get("order_id")})
     await db.commit()
     out = await advance(db, agent, wid, request=request)
     out["acted"] = {"step": step_key, "act": "post_again"}
@@ -1186,9 +1197,15 @@ async def skip(db: AsyncSession, agent, wid: str, step_key: str, *, request: Any
     await _read_own_permit(db, agent, w, request)
     if s.get("parked_reason") and _keeps_an_id(s, orders):
         raise _bad(KEPT_NO_SKIP.format(step=step_key, oid=s["order_id"]), status.HTTP_409_CONFLICT)
-    await db.execute(text("UPDATE agent_workflow_steps SET skipped_at=now(), skipped_by=:a, parked_reason=NULL, parked_at=NULL "
-                          "WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL"), {"a": agent.did, "i": s["id"]})
+    # only the step as it was read, as post_again writes: a post_again in between leaves an open, funded order on the step
+    done = await db.execute(text("UPDATE agent_workflow_steps SET skipped_at=now(), skipped_by=:a, parked_reason=NULL, parked_at=NULL "
+                                 "WHERE id=:i AND receipt IS NULL AND skipped_at IS NULL "
+                                 "AND COALESCE(attempt, 1)=:n AND order_id IS NOT DISTINCT FROM :o"),
+                            {"a": agent.did, "i": s["id"], "n": s.get("attempt") or 1, "o": s.get("order_id")})
     await db.commit()
+    if not done.rowcount and (await db.execute(text("SELECT skipped_at FROM agent_workflow_steps WHERE id=:i"),
+                                               {"i": s["id"]})).scalar() is None:     # a second skip of a skipped step answers
+        raise _bad(NOT_WAITING.format(step=step_key), status.HTTP_409_CONFLICT)
     out = await advance(db, agent, wid, request=request)
     out["acted"] = {"step": step_key, "act": "skip"}
     return out

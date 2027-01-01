@@ -253,7 +253,8 @@ async def test_the_saved_table_ends_with_the_registry_column(w, monkeypatch):
     async with w.sessions() as db:
         table = await orgs.get_org_statement(org_id=ORG, limit=200, format="csv", current_developer=w.owner, db=db)
     header, row = list(csv.reader(io.StringIO(table.body.decode())))[:2]
-    assert header[-1] == "registry" and row[header.index("registry")] == "far.test"
+    assert header[-5:] == ["registry", "via", "sent_amount", "sent_currency", "rate"], "new columns come last"
+    assert row[header.index("registry")] == "far.test"
     assert row[header.index("memo")] == "'=1+1", "a payer's note is another person's word: never a formula"
 
 

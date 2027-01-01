@@ -97,7 +97,7 @@
           <label class="aap-field">
             <span>{{ t('agentAccess.spend.geo', 'Geo') }} <em>{{ t('agentAccess.spend.geoHint', '(registries where spends may execute, comma-separated names)') }}</em></span>
             <input class="aap-in" type="text" :disabled="!canEdit"
-                   v-model="geoAllowText" :placeholder="t('agentAccess.spend.geoPh', 'anywhere (e.g. Frame-C, Frame-B)')" />
+                   v-model="geoAllowText" :placeholder="t('agentAccess.spend.geoPh', 'anywhere (e.g. EU, ASIA)')" />
           </label>
         </div>
         <p class="aap-note">{{ t('agentAccess.spend.stakingNote', 'Locking units is recoverable and is never counted as spend.') }}</p>

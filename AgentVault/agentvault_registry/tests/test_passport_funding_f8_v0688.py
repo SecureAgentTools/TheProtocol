@@ -354,7 +354,23 @@ def test_the_async_lane_hands_the_senders_message_to_the_tegs_credit():
 @pytest.mark.parametrize("code,refused", [(400, True), (402, True), (403, True), (404, True), (409, True), (422, True), (429, True),
                                           (408, False), (200, False), (202, False), (500, False), (502, False), (503, False), (504, False)])
 def test_only_a_definite_refusal_of_the_send_tells_the_venue(code, refused):
-    assert ep.send_definitely_refused(code) is refused
+    import httpx
+    answer = {"detail": "refused"} if code >= 300 else {"status": "completed"}      # the dispatcher's own words, no rail's
+    assert ep.send_definitely_refused(httpx.Response(code, json=answer)) is refused
+
+
+@pytest.mark.parametrize("code,words,refused", [
+    (409, "FX route ingress failed (outcome not known): do not send it again", False),
+    (409, "the ingress is parked at the gateway: insufficient balance", False),
+    (409, "Transaction with this key is already in progress", False),
+    (503, "the payment was not sent (no funds moved)", True),
+    (403, "Org spend ceiling exceeded (no funds moved)", True),
+])
+def test_a_rails_refusal_is_proven_by_its_words_not_its_status(code, words, refused):
+    """92-UK2: a 409 is also answered when the units have left."""
+    import httpx
+    answer = {"detail": {"smart_send_method": "fx", "via": "/api/v1/teg/fx-route", "inner": words}}
+    assert ep.send_definitely_refused(httpx.Response(code, json=answer)) is refused
 
 
 async def test_the_buyers_notice_names_the_order_the_agent_and_that_it_failed(monkeypatch):
@@ -382,16 +398,17 @@ async def test_the_buyers_notice_that_cannot_be_delivered_changes_nothing_for_it
 def test_the_buyers_route_tells_the_venue_only_in_the_branch_of_a_definite_refusal_and_before_it_raises():
     import ast
     src = (SRC / "routers" / "exchange.py").read_text(encoding="utf-8")
-    route = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "passport_place_order")
+    route = next(n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_passport_order")
     calls = [n for n in ast.walk(route) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "tell_venue_send_refused"]
-    # (89-PF) a second place tells the venue of an order no amount could be sized for: the one call that carries a stated reason
-    assert len(calls) == 2 and sum(1 for c in calls if any(k.arg == "why" for k in c.keywords)) == 1, "one place tells the venue of a refused send"
+    # two other places state their own reason: an order no amount could be sized for (89-PF) and a 2xx that says "failed" (92-UK2)
+    assert len(calls) == 3 and sum(1 for c in calls if any(k.arg == "why" for k in c.keywords)) == 2, "one place tells the venue of a refused send"
     calls = [c for c in calls if not any(k.arg == "why" for k in c.keywords)]
-    guard = next(n for n in ast.walk(route) if isinstance(n, ast.If) and any(c is calls[0] for c in ast.walk(n)) and
-                 "send_definitely_refused" in ast.unparse(n.test))
-    assert ast.unparse(guard.test) == "passport.send_definitely_refused(sr.status_code)"
-    first_raise = min(n.lineno for n in ast.walk(route) if isinstance(n, ast.Raise) and n.lineno > guard.lineno)
-    assert guard.lineno < first_raise and not any(isinstance(n, ast.Raise) for n in ast.walk(guard)), "told first, then the caller's own answer"
+    branch = next(n for n in ast.walk(route) if isinstance(n, ast.If) and ast.unparse(n.test) == "sr.status_code not in (200, 201, 202)")
+    guard, *after = branch.body
+    assert ast.unparse(guard.test) == "not passport.send_definitely_refused(sr)" and isinstance(guard.body[-1], ast.Raise)
+    assert any(c is calls[0] for n in after for c in ast.walk(n)), "the venue is told only after the proof"
+    first_answer = min(n.lineno for stmt in after for n in ast.walk(stmt) if isinstance(n, ast.Raise))
+    assert calls[0].lineno < first_answer, "told first, then the caller's own answer"
 
 
 # ── the request to the TEG ────────────────────────────────────────────────────�

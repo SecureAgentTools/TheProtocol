@@ -180,6 +180,11 @@ def wires(monkeypatch):
     monkeypatch.setattr(fd, "get_event_emitter", lambda: _Emitter())
     monkeypatch.setattr(gate, "resolve_peer_operator_did", _no_operator)
     monkeypatch.setattr(reward_funding, "fund_reward_via_waterfall", _pay)
+    from agentvault_registry.services import escrow
+
+    async def _no_rows(db, refs):      # V0692 92-CN: the payment asks the ledger's rows first; it holds none
+        return {}
+    monkeypatch.setattr(escrow, "rows_under", _no_rows)
     monkeypatch.setattr(fd.svid_client, "get_client_cert_config", lambda *a, **k: None)
     monkeypatch.setenv("SPIRE_TRUST_DOMAIN", OWN)
     return calls

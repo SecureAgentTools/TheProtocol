@@ -13,7 +13,7 @@ Key design principles:
 from decimal import Decimal
 import hashlib
 import secrets
-from typing import Dict, Optional, List
+from typing import Callable, Dict, Optional, List
 from uuid import uuid4
 from datetime import datetime, timezone
 import logging
@@ -743,9 +743,12 @@ class TransferService:
         transaction_type: Optional[str] = None,
         min_balance: Optional[Decimal] = None,
         transaction_id: Optional[str] = None,
+        booked_for: Optional[str] = None,
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation.
+
+        `booked_for` (V0692 92-CN point 13): the Idempotency-Key whose record learns of this booking in its own commit.
 
         `min_balance` (V0689 89-HC): what the sender has to keep, read under the row's lock (the exchange reserve's floor).
 
@@ -807,6 +810,7 @@ class TransferService:
                 attached_message=attached_message)
         _committed = False   # §2026-07-21 (F1): set True after the atomic commit below; the except uses it
         _stamp = None        # V0690 90-HL: with a caller's id, the row's stamp: the start of the transaction that wrote it
+        move_ids.unwatch(db)
         
         try:
             # Ensure both agents exist (flush only, no commit)
@@ -954,8 +958,11 @@ class TransferService:
             ).update({TEGTransaction.status: TransactionStatus.COMPLETED}) != 1:
                 raise ValueError("it was written down as failed while it waited; nothing was moved")
 
-            if transaction_id is not None:
-                move_ids.watch_commit(db)   # V0690 90-HL: from the COMMIT on, a failure says nothing about the move
+            if booked_for:
+                from ..core.idempotency import IdempotencyService
+                IdempotencyService.note_booking(db, booked_for, transaction.transaction_id)
+            # V0690 90-HL, and 92-CN point 13 for every move: from the COMMIT on, a failure says nothing about the move
+            move_ids.watch_commit(db)
             db.commit()
             _committed = True   # §2026-07-21 (F1): money moved + COMPLETED committed atomically
             db.refresh(transaction)
@@ -1018,16 +1025,25 @@ class TransferService:
             from sqlalchemy import inspect as _sa_inspect
             _ident = _sa_inspect(transaction).identity
             transaction_id = _ident[0] if _ident else transaction.transaction_id
-            # Rollback all changes including the transaction record
-            db.rollback()
-            # Mark transaction as failed for audit trail; the answer is the row as it is, which is completed when only
-            # the answer of the commit was lost (89-HC)
-            kept = TransactionCRUD.update_status(
-                db, 
-                transaction_id,
-                TransactionStatus.FAILED,
-                str(e)
-            )
+            try:
+                # Rollback all changes including the transaction record
+                db.rollback()
+                # Mark transaction as failed for audit trail; the answer is the row as it is, which is completed when
+                # only the answer of the commit was lost (89-HC)
+                kept = TransactionCRUD.update_status(
+                    db,
+                    transaction_id,
+                    TransactionStatus.FAILED,
+                    str(e)
+                )
+            except Exception as unread:
+                # 92-CN point 13: sent and not readable is "not known", never a refusal
+                if move_ids.commit_sent(db):
+                    logging.getLogger(__name__).error(
+                        "the COMMIT of transfer %s was sent and failed (%s), and its row cannot be read (%s)",
+                        transaction_id, type(e).__name__, type(unread).__name__)
+                    raise move_ids.NotKnown(transaction_id) from e
+                raise
             if kept is not None and kept.status == TransactionStatus.COMPLETED:
                 logging.getLogger(__name__).warning(
                     f"the commit of transfer {transaction_id} was done although its answer was lost: {type(e).__name__}")
@@ -1043,11 +1059,16 @@ class TransferService:
         db: Session,
         receiver_id: str,
         amount: Decimal,
-        attached_message: Optional[str] = None
+        attached_message: Optional[str] = None,
+        before_commit: Optional[Callable] = None
     ) -> TEGTransaction:
-        """Execute token issuance (minting). `attached_message` is on the transaction's row from its creation."""
+        """Execute token issuance (minting). `attached_message` is on the transaction's row from its creation.
+        before_commit(transaction, receiver's balance): what must stand or fall with the units, written in their commit."""
+        from ..core import move_ids
+        move_ids.unwatch(db)
         # Create transaction record
         transaction = TransactionCRUD.create_issuance(db, receiver_id, amount, attached_message)
+        transaction_id = transaction.transaction_id
         _committed = False   # §2026-07-21 (F1): set True after the atomic commit below
         
         try:
@@ -1067,6 +1088,9 @@ class TransferService:
             # Mark transaction as completed
             transaction.status = TransactionStatus.COMPLETED
 
+            if before_commit is not None:
+                before_commit(transaction, receiver.token_balance)
+            move_ids.watch_commit(db)   # from the COMMIT on, a failure says nothing about the move (92-CN point 13)
             db.commit()
             _committed = True   # §2026-07-21 (F1): money moved + COMPLETED committed atomically
             db.refresh(transaction)
@@ -1081,14 +1105,22 @@ class TransferService:
                     f"keeping status COMPLETED: {e}"
                 )
                 return transaction
-            db.rollback()
-            # Mark transaction as failed, unless only the answer of its commit was lost (89-HC)
-            kept = TransactionCRUD.update_status(
-                db,
-                transaction.transaction_id,
-                TransactionStatus.FAILED,
-                str(e)
-            )
+            try:
+                db.rollback()
+                # Mark transaction as failed, unless only the answer of its commit was lost (89-HC)
+                kept = TransactionCRUD.update_status(
+                    db,
+                    transaction_id,
+                    TransactionStatus.FAILED,
+                    str(e)
+                )
+            except Exception as unread:
+                if move_ids.commit_sent(db):    # sent and not readable is "not known", never a refusal (92-CN point 13)
+                    logging.getLogger(__name__).error(
+                        "the COMMIT of issuance %s was sent and failed (%s), and its row cannot be read (%s)",
+                        transaction_id, type(e).__name__, type(unread).__name__)
+                    raise move_ids.NotKnown(transaction_id) from e
+                raise
             if kept is not None and kept.status == TransactionStatus.COMPLETED:
                 return kept
             raise

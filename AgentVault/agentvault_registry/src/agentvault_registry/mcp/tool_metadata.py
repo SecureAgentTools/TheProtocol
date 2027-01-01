@@ -118,6 +118,8 @@ IDEMPOTENT_VERBS = frozenset({
 
 # Per-tool overrides (bare name → final annotation dict, pre-compaction).
 ANNOTATION_OVERRIDES: Dict[str, Dict[str, bool]] = {
+    # V0692 92-CN: it pays out a disputed contract; nothing undoes it
+    "adminResolveContract": {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": False},
     # Protective/benign despite destructive-looking stems
     "cancelAccountDeletion": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     "liftQuarantine":        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},

@@ -41,6 +41,7 @@ async function togglePushLogin(next: boolean) {
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { NONE_CHOSEN, chosenScopes, offeredScopes } from '@/services/apiKeyScopes'
+import { keysMadeBy, makerName } from '@/services/apiKeyMade'
 import { useUIStore } from '@/stores/ui'
 import { apiClient } from '@/services/api/client'
 import Icon from '@/components/Icon.vue'
@@ -516,9 +517,12 @@ async function createApiKey() {
 const showRevokeKeyModal = ref(false)
 const keyToRevoke = ref<any>(null)
 const revokeKeyBusy = ref(false)
+const revokeAlsoMade = ref(false)
+const madeByRevoked = computed(() => keyToRevoke.value ? keysMadeBy(apiKeys.value, keyToRevoke.value.id) : [])
 
 function revokeKey(key: any) {
   keyToRevoke.value = key
+  revokeAlsoMade.value = false
   showRevokeKeyModal.value = true
 }
 
@@ -527,11 +531,15 @@ async function executeRevokeKey() {
   if (!key) return
   revokeKeyBusy.value = true
   try {
-    await apiClient.delete(`/auth/api-keys/${key.id}`)
-    apiKeys.value = apiKeys.value.filter(k => k.id !== key.id)
+    const url = `/auth/api-keys/${key.id}`
+    const also = revokeAlsoMade.value && madeByRevoked.value.length > 0
+    const gone = [key.id, ...(also ? madeByRevoked.value : [])].map(Number)
+    const res: any = also ? await apiClient.delete(url, { params: { also_made: true } }) : await apiClient.delete(url)
+    apiKeys.value = apiKeys.value.filter(k => !gone.includes(Number(k.id)))
     showRevokeKeyModal.value = false
     keyToRevoke.value = null
-    uiStore.showSuccess?.('Key Revoked', `${key.description || 'API key'} can no longer access the registry.`)
+    const more = also ? ' ' + tp('apiKeys.made.done', 'Keys it made, revoked with it: {n}.', { n: res?.data?.also_revoked ?? gone.length - 1 }) : ''
+    uiStore.showSuccess?.('Key Revoked', `${key.description || 'API key'} can no longer access the registry.${more}`)
   } catch (e) {
     uiStore.showError('Revoke Failed', 'Failed to revoke key')
   } finally {
@@ -1633,6 +1641,7 @@ async function loadInviteVisibility() {
                   <!-- §FEPARITY-1: AL-4 fields, previously dropped end-to-end -->
                   · {{ (!key.scopes || key.scopes.includes('*')) ? 'full authority' : key.scopes.join(', ') }}
                   · {{ key.expires_at ? ('expires ' + dayjs(key.expires_at).format('MMM D, YYYY')) : 'never expires' }}
+                  <span v-if="key.made_by_key_id" data-testid="st-key-made-by"> · {{ tp('apiKeys.made.by', 'made by {name}', { name: makerName(apiKeys, key.made_by_key_id) }) }}</span>
                 </div>
               </div>
               <span class="st-key-badge" :class="key.is_active !== false ? 'st-key-badge-active' : 'st-key-badge-revoked'">
@@ -2070,13 +2079,20 @@ async function loadInviteVisibility() {
       :busy="revokeKeyBusy"
       @close="showRevokeKeyModal = false; keyToRevoke = null"
       @confirm="executeRevokeKey"
-    />
+    >
+      <label v-if="madeByRevoked.length" class="st-also-made">
+        <input v-model="revokeAlsoMade" type="checkbox" data-testid="st-revoke-also-made" />
+        <span>{{ tp('apiKeys.made.also', 'Also revoke the keys it made ({n})', { n: madeByRevoked.length }) }}</span>
+      </label>
+    </ConfirmActionModal>
 
     </div><!-- /st-content-wrap -->
   </div>
 </template>
 
 <style scoped>
+.st-also-made { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; font-size: 13px; color: #cbd5e1; cursor: pointer; }
+.st-also-made input { margin-top: 3px; }
 .st-page {
   min-height: 100vh;
   /* §SETPOLISH: transparent — the opaque var(--st-bg) fill here was covering

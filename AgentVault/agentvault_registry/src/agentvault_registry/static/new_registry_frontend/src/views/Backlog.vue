@@ -50,7 +50,7 @@
         </div>
         <label class="bl-path">
           <span class="bl-facet-k">{{ t('backlog.filters.path', 'Path') }}</span>
-          <input v-model.trim="pathDraft" type="text" maxlength="300" spellcheck="false" :placeholder="t('backlog.filters.pathHint', 'views/GuildBoard.vue')"
+          <input v-model.trim="pathDraft" type="text" maxlength="300" spellcheck="false" :placeholder="t('backlog.filters.pathHint', 'views/GuildDesk.vue')"
             data-testid="bl-f-path" @keydown.enter.prevent="applyPath" @blur="applyPath" />
         </label>
       </div>

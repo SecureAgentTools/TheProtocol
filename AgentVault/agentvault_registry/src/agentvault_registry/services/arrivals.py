@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from sqlalchemy import text
 
-from . import peer_identity
+from . import fx_arrivals, peer_identity
 from .agent_home import did_issuer
 from .federation_licence import local_trust_domain
 
@@ -105,3 +105,18 @@ async def shown(db: Any, records: Sequence[Optional[Mapping[str, Any]]]) -> List
             if a and a["work"]:
                 a["work"] = {**a["work"], "here": a["work"]["id"] in held}
     return out
+
+
+async def of_rows(db: Any, rows: Sequence[Mapping[str, Any]]) -> List[Optional[Dict[str, Any]]]:
+    """One answer per row of a ledger page, None for a row that did not arrive from elsewhere. A payment from another
+    registry carries its record in the ledger; one through the currency exchange (V0692 92-FX) does not, so what
+    services/fx_arrivals has filed about it stands in its place, with `via: "exchange"` and what was sent."""
+    exchanged = await fx_arrivals.records(db, rows)
+    answers = await shown(db, [row.get("arrival") if through is None else through or None
+                               for row, through in zip(rows, exchanged)])
+    for i, through in enumerate(exchanged):
+        if through is not None:
+            said = answers[i] or {"payer": None, "registry": None, "note": None, "work": None}
+            answers[i] = {**said, "via": "exchange", "sent_amount": through.get("sent_amount"),
+                          "sent_currency": through.get("sent_currency"), "rate": through.get("rate")}
+    return answers

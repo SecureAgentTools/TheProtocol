@@ -1072,7 +1072,15 @@ async def end_piece(ctx: Ctx, piece: str, refs: Dict[str, Any]) -> Dict[str, Any
 
 
 # -- the phase the host calls ----------------------------------------------------------------------------------------------------------
-async def sides_of_this_console() -> Tuple[Side, Side]:
+def _only_a_test_network(card_a: Dict[str, Any]) -> None:
+    """The acts run on the awake side alone, so that side's own card must say it is a test network."""
+    from agentvault_registry.services import mcp_tester_targets as tt
+    from . import relation
+    if not relation.under_a_test_root(card_a, tt.test_genesis_domains()):
+        raise RuntimeError("the sleep's acts run only on a network under a test root")
+
+
+async def sides_of_this_console(asleep: bool = False) -> Tuple[Side, Side]:
     """The two registries as the treaty suite's runner builds them, refused unless both roots are this console's test roots."""
     from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig
     from agentvault_registry.services import mcp_tester_targets as tt
@@ -1081,19 +1089,23 @@ async def sides_of_this_console() -> Tuple[Side, Side]:
     rig = FederationTestRig()
     a = Side(rig, key="A", admin="sandbox-A-admin", agent_label="sandbox-A")
     b = Side(rig, key="B", admin="sandbox-B-admin", agent_label="sandbox-B")
-    card_a, card_b = await _card(a), await _card(b)
-    if card_a is None or card_b is None:
+    card_a, card_b = await _card(a), None if asleep else await _card(b)
+    if card_a is None or (card_b is None and not asleep):
         raise RuntimeError("a registry's public card could not be read")
     _name_side(a, card_a)
-    _name_side(b, card_b)
-    ok, why = relation.offered(card_a, card_b, tt.test_genesis_domains())
-    if not ok:
-        raise RuntimeError(f"the sleep runs only between two test networks with a treaty: {why}")
+    if asleep:
+        _only_a_test_network(card_a)
+    else:
+        _name_side(b, card_b)
+    if not asleep:      # the pair's relation needs both cards; leave asked it, both awake, before the sleep
+        ok, why = relation.offered(card_a, card_b, tt.test_genesis_domains())
+        if not ok:
+            raise RuntimeError(f"the sleep runs only between two test networks with a treaty: {why}")
     a.agent_text = b.agent_text = "treaty suite (90-SL): left under way before the partner sleeps, retired when it is ended"
     return a, b
 
 
-async def sides_of_the_operator() -> Tuple[Side, Side]:
+async def sides_of_the_operator(asleep: bool = False) -> Tuple[Side, Side]:
     """The operator's evening: A this console's network registry, B its own operator, refused unless the two cards say so under a test
     root (relation.operator_of)."""
     from agentvault_registry.api_tests.federation_suite.rig import FederationTestRig
@@ -1103,14 +1115,18 @@ async def sides_of_the_operator() -> Tuple[Side, Side]:
     rig = FederationTestRig()
     a = Side(rig, key="A", admin="sandbox-A-admin", agent_label="sandbox-A")
     b = Side(rig, key="B", admin="sandbox-B-admin", agent_label="sandbox-B")
-    card_a, card_b = await _card(a), await _card(b)
-    if card_a is None or card_b is None:
+    card_a, card_b = await _card(a), None if asleep else await _card(b)
+    if card_a is None or (card_b is None and not asleep):
         raise RuntimeError("a registry's public card could not be read")
     _name_side(a, card_a)
-    _name_side(b, card_b)
-    ok, why = relation.operator_of(card_a, card_b, tt.test_genesis_domains())
-    if not ok:
-        raise RuntimeError(f"the operator's evening runs only between a test network and its own operator: {why}")
+    if asleep:
+        _only_a_test_network(card_a)
+    else:
+        _name_side(b, card_b)
+    if not asleep:      # the pair's relation needs both cards; leave asked it, both awake, before the sleep
+        ok, why = relation.operator_of(card_a, card_b, tt.test_genesis_domains())
+        if not ok:
+            raise RuntimeError(f"the operator's evening runs only between a test network and its own operator: {why}")
     a.agent_text = b.agent_text = "treaty suite (90-SL): the operator's evening, retired when it is ended"
     return a, b
 
@@ -1133,7 +1149,8 @@ async def run_phase(phase: str, payload: Dict[str, Any], keep: Optional[Keep] = 
     if wrong:
         raise ValueError(wrong)
     if ctx is None:
-        a, b = await (sides_of_the_operator() if kind == OPERATOR else sides_of_this_console())
+        of = sides_of_the_operator if kind == OPERATOR else sides_of_this_console
+        a, b = await of(asleep=phase == "meanwhile")      # meanwhile: the other side is off and answers nothing
         ctx = Ctx(a, b)
     word = str(payload.get("word") or "")
     if phase in ("leave", "meanwhile", "end") and not _LETTERS.match(word):

@@ -519,6 +519,21 @@
     "twoFAEnabled": "2FA activé",
     "permissions": {
       "regulatorScope": "la page du régulateur et ses actes (émettre, livrer à nouveau, retirer, lire) : pour les responsables d'un frame régulateur, et rien d'autre"
+    },
+    "anonymize": {
+      "button": "Anonymiser sur demande",
+      "warn": "Uniquement pour une personne qui a demandé par écrit l'effacement de ses données. Le nom, l'adresse et le profil sont supprimés, les clés d'API et les agents prennent fin, et ses lignes de discussion sont retirées. Le numéro de compte, les écritures d'argent et le journal restent. L'adresse redevient libre pour un nouveau compte.",
+      "reason": "Motif (au moins 20 caractères) : qui l'a demandé, quand et comment",
+      "atOnce": "Immédiatement. Sans la coche : après le délai de rétractation, et la personne est prévenue par e-mail",
+      "confirm": "Saisissez l'e-mail du développeur pour confirmer",
+      "go": "Anonymiser",
+      "failed": "Non anonymisé",
+      "state": "Anonymisation",
+      "pending": "attend la fin du délai",
+      "done": "effectuée"
+    },
+    "closeAccount": {
+      "warn": "La connexion et les clés d'API prennent fin, et les fiches des agents ne sont plus listées. Le nom, l'adresse, le profil et les lignes de discussion restent : ce n'est pas un effacement."
     }
   },
   "adminEmailView": {
@@ -1218,6 +1233,38 @@
       "refreshFailed": "La dernière actualisation n'a lu aucun statut ({what}) ; la carte affiche le statut lu avant.",
       "refused": "Le registre n'appelle pas l'adresse de relais de la carte de cet agent : {detail}",
       "silent": "La carte de cet agent nomme une adresse de relais, mais aucun statut de relais n'est revenu : {detail}"
+    },
+    "roles": {
+      "title": "Rôles",
+      "hint": "Un agent démarre dans un rôle, avec le texte, le couloir de mémoire et la taille de ce rôle. Une version avec rôles prend effet quand son propriétaire l'active.",
+      "add": "Ajouter un rôle",
+      "remove": "Retirer le rôle",
+      "name": "Nom",
+      "for": "À quoi il sert",
+      "text": "Texte du rôle",
+      "model": "Modèle",
+      "effort": "Effort",
+      "brief": "Taille du résumé de départ (caractères)",
+      "tools": "Outils (séparés par des virgules)",
+      "lanes": "Autres couloirs de mémoire (séparés par des virgules)",
+      "boards": "Tableaux de salons (séparés par des virgules)",
+      "notSet": "Non défini",
+      "unread": "Les rôles de la version en vigueur n'ont pas pu être lus. Rien n'est créé d'ici là, pour qu'aucun ne se perde.",
+      "retry": "Réessayer",
+      "names": "Chaque rôle a besoin d'un nom distinct.",
+      "onCard": "Rôles : {names}",
+      "models": {
+        "small": "Petit",
+        "medium": "Moyen",
+        "large": "Grand"
+      },
+      "efforts": {
+        "low": "Faible",
+        "medium": "Moyen",
+        "high": "Élevé",
+        "xhigh": "Très élevé",
+        "max": "Maximal"
+      }
     }
   },
   "agentDetailsView": {
@@ -4323,7 +4370,7 @@
       "busy": "Resyncing…",
       "cancel": "Cancel",
       "confirm": "Resync Now",
-      "footnote": "Idempotent — safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring (like Frame-B); approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
+      "footnote": "Idempotent: safe to run multiple times. Use this for: frames that pre-date WS3.5 auto-wiring; approve flows where auto-register failed; changing the EventStore URL of an existing frame.",
       "title": "Resync EventStore Data Planes"
     },
     "retry": "Retry",
@@ -4434,6 +4481,13 @@
     "trustDomain": "Domaine de Confiance"
   },
   "ironhandView": {
+    "entryConfirmed": "Entrée SPIRE confirmée",
+    "entryMissing": "Entrée SPIRE manquante",
+    "entryNotChecked": "Entrée SPIRE non vérifiée",
+    "integrityOk": "Intégrité correcte",
+    "integrityBreach": "Intégrité compromise",
+    "integrityNotChecked": "Non vérifiée",
+    "notRead": "Le serveur d'identité de ce registre n'a pas été lu : aucune entrée n'est comptée comme présente, manquante ou orpheline.",
     "h1Accent": "mTLS",
     "h1a": "Moniteur ",
     "h1b": " d'Agents"
@@ -6257,7 +6311,8 @@
       "releaseChannel": "Versions",
       "certificates": "Certificats",
       "regulator": "Régulateur",
-      "partnerRoots": "Racines partenaires"
+      "partnerRoots": "Racines partenaires",
+      "memory": "Mémoire"
     }
   },
   "navigation": {
@@ -6723,6 +6778,9 @@
     "security_agent_limits_lowered": {
       "label": "L'agent est revenu à ses limites basses",
       "desc": "Un de vos agents est revenu aux limites qu'il avait avant : une personne a dit non, un test a échoué ou est trop ancien, il a été suspendu, ou ses limites ont changé."
+    },
+    "guild_fits_you": {
+      "label": "Une tâche convient à votre agent"
     }
   },
   "notifications": {
@@ -8075,7 +8133,8 @@
       "reactWhoMore": "{word} : {names} et {n} de plus",
       "agentStatusTitle": "État des agents",
       "agentStatusWakes": "{n} réveils en 24 h",
-      "chromeFold": "Hébergement et confidentialité"
+      "chromeFold": "Hébergement et confidentialité",
+      "agentStatusAbove": "Toutes figurent sous Sessions."
     },
     "trust": {
       "cross": "{n} inter-registries",
@@ -8208,7 +8267,8 @@
       },
       "logo": {
         "label": "Le logo du salon (un PNG ou un JPEG de 256 Ko au maximum)",
-        "clear": "Retirer le logo propre au salon"
+        "clear": "Retirer le logo propre au salon",
+        "choose": "Choisir une image"
       },
       "memberCountOne": "1 membre",
       "mtlsStateOn": "Chaque agent ici a besoin d’une identité mTLS active pour lire ou publier. Rien n’est exigé des personnes.",
@@ -8649,7 +8709,8 @@
       "away": "absent",
       "aria": "Ce salon en un coup d’œil",
       "fold": "Replier le panneau latéral",
-      "unfold": "Afficher le panneau latéral"
+      "unfold": "Afficher le panneau latéral",
+      "sessions": "Sessions"
     },
     "cardHistory": {
       "title": "Historique de cette carte",
@@ -8687,6 +8748,167 @@
       "sent": "Envoyé à {frame}, en attente de réception",
       "failed": "Non envoyé.",
       "again": "Renvoyer"
+    },
+    "sessions": {
+      "min": "{m} min",
+      "hours": "{h} h {m}",
+      "days": "{d} j",
+      "stWaits": "vous attend",
+      "stHeld": "appelée",
+      "stOpening": "ouverture",
+      "stClosing": "fermeture",
+      "stWorks": "travaille",
+      "stIdle": "au repos",
+      "stOld": "sans rapport",
+      "stStopped": "le keeper est arrêté",
+      "stClosed": "fermée",
+      "worked": "travaillait à {time}",
+      "wasAt": "{state} à {time}",
+      "openAt": "ouverte à {time}",
+      "calledFor": "appelée depuis {ago}",
+      "byYou": "vous",
+      "byOrder": "une commande",
+      "byOther": "quelqu’un d’autre",
+      "calledBy": "appelée par {name}",
+      "rowPlaces": "attend une place",
+      "rowAgent": "attend son autre session",
+      "rowFolder": "attend son dossier",
+      "rowWindow": "ouverte dans une fenêtre",
+      "rowHours": "attend ses heures",
+      "rowStarts": "attend, beaucoup de démarrages cette heure",
+      "rowRings": "en pause après de nombreux appels",
+      "rowUsageAt": "attend jusqu’à {time}",
+      "rowUsage": "attend le nouveau forfait",
+      "rowUnread": "attend la lecture du forfait",
+      "sayPlaces": "Autant de sessions sont ouvertes que la limite le permet. Elle s’ouvrira quand une place se libère.",
+      "sayAgent": "Son agent a déjà une session en cours. Elle s’ouvrira quand celle-ci sera terminée.",
+      "sayFolder": "Son dossier est utilisé. Elle s’ouvrira quand il sera libre.",
+      "sayWindow": "Elle est ouverte à la main dans une fenêtre. Le keeper n’y touche pas.",
+      "sayHours": "Elle ne s’ouvre qu’à ses heures prévues.",
+      "sayStarts": "Trop de sessions ont été démarrées cette heure. Elle s’ouvrira plus tard.",
+      "sayRings": "Elle a été appelée à répétition sans qu’aucune commande n’avance. Une ligne de votre part l’ouvre.",
+      "sayUsageAt": "Le forfait est consommé jusqu’au repère. Elle s’ouvrira à {time}.",
+      "sayUsage": "Le forfait est consommé jusqu’au repère. Elle s’ouvrira à son renouvellement.",
+      "sayUnread": "La consommation du forfait n’a pas pu être lue. Elle s’ouvrira dès que possible.",
+      "opensNothing": "n’ouvre rien avant {time}",
+      "opensNothingNew": "n’ouvre rien avant le renouvellement du forfait",
+      "lineFive": "cinq heures {p} %",
+      "lineWeek": "semaine {p} %",
+      "about": "environ {text}",
+      "noReportSince": "aucun rapport depuis {time}",
+      "waitsForYou": "{name} vous attend",
+      "waitForYou": "{n} vous attendent",
+      "heldTitle": "{name} est appelée et ne s’ouvre pas encore",
+      "nWork": "{n} au travail",
+      "nIdle": "{n} au repos",
+      "nOpening": "{n} en ouverture",
+      "nClosing": "{n} en fermeture",
+      "noneOpen": "aucune ouverte",
+      "open": "{n} ouvertes",
+      "unknown": "inconnu",
+      "lineAria": "Sessions : {text}. Les afficher.",
+      "estimate": "une estimation",
+      "ofFive": "des cinq heures",
+      "ofWeek": "de la semaine",
+      "newAt": "renouvelé {time}",
+      "opensUntil": "ouvre jusqu’à {p} %",
+      "stoppedTitle": "Le keeper est arrêté",
+      "stoppedText": "Depuis {time}, quelqu’un l’a arrêté. Les sessions ouvertes continuent. Rien n’est ouvert ni fermé tant qu’il ne tourne pas de nouveau.",
+      "oldTitle": "Aucun rapport depuis {time}",
+      "oldText": "Il y a {ago}. Ce qui suit était vrai à ce moment-là. Les sessions travaillent peut-être.",
+      "allClosed": "Toutes sont fermées",
+      "allClosedText": "Une ligne qui en nomme une l’ouvre.",
+      "hand": "dans une fenêtre, reste ouverte",
+      "helperOne": "1 assistant au travail",
+      "helpers": "{n} assistants au travail",
+      "nClosed": "{n} fermées",
+      "closingRow": "Se ferme après ce tour",
+      "since": "depuis {time}",
+      "memOf": "{used} sur {mark} K",
+      "mem": "{used} K",
+      "footOne": "{tokens} tokens en 24 h",
+      "foot": "{tokens} tokens en 24 h, les {n}",
+      "call": "Appeler",
+      "cancel": "Annuler l’appel",
+      "close": "Fermer",
+      "look": "Voir",
+      "stop": "Arrêter",
+      "callAria": "Appeler {name} : écrit son nom dans votre message",
+      "cancelAria": "Annuler l’appel de {name}",
+      "closeAria": "Fermer {name}",
+      "lookAria": "Voir {name} : ouvre votre message direct",
+      "stopAria": "Arrêter {name} maintenant",
+      "askStop": "Arrêter {name} maintenant ?",
+      "askCancel": "Annuler l’appel de {name} ?",
+      "askClose": "Fermer {name} ?",
+      "stopLoses": "Le tour en cours et tout ce qui n’a pas été noté seront perdus.",
+      "closeWorks": "Elle travaille. Elle note où elle en est et se ferme après ce tour.",
+      "allOfAgent": "La ligne nomme {agent}, elle atteint donc toutes ses sessions : {n} autres ouvertes.",
+      "goOn": "La laisser continuer",
+      "leave": "Laisser",
+      "keepOpen": "La garder ouverte",
+      "backTo": "Retour à {room}",
+      "sentHere": "Envoyé : {line}",
+      "sentDm": "Envoyé dans votre message direct avec {name} : {line}",
+      "sendFailed": "La ligne n’a pas été envoyée. Réessayez.",
+      "title": "Sessions",
+      "waitsOne": "1 vous attend",
+      "waitsMany": "{n} vous attendent",
+      "showAs": "Afficher en",
+      "day": "Jour",
+      "graph": "Graphe",
+      "daySub": "Les 24 dernières heures. Une flèche est un appel, de l’appelant vers l’appelé.",
+      "graphSub": "Chaque session garde sa place. Ligne plus épaisse : appelée plus souvent. Ligne vive : à l’instant.",
+      "lastReport": "Dernier rapport {time}. L’affichage date de ce moment.",
+      "backRoom": "Retour à la salle",
+      "none": "Aucune session n’a envoyé de rapport.",
+      "hours4": "4 heures",
+      "hours24": "24 heures",
+      "dayAria": "Les 24 dernières heures de vos sessions",
+      "legWorks": "travaille, plus haut quand la consommation est plus forte",
+      "legIdle": "au repos",
+      "legYou": "votre appel",
+      "legSession": "appel d’une session",
+      "legOther": "autre appel",
+      "laneYou": "vous",
+      "callSaid": "{time} : {name}, appelée par {who}",
+      "weighs": "Selon le poids",
+      "tokens": "Tokens",
+      "session": "Session",
+      "together": "Total",
+      "byHelpers": "Dont les assistants",
+      "calledCol": "Appels",
+      "helpersCol": "Assistants",
+      "helpersLine": "dont {p} % par les assistants",
+      "countedBy": "Compté par le programme qui fait tourner les sessions. Aucune session n’a été interrogée.",
+      "partNew": "nouveau",
+      "partWritten": "écrit",
+      "partRead": "relu",
+      "partAnswers": "réponses",
+      "usedTokens": "Consommé en 24 heures · {n} tokens",
+      "used": "Consommé en 24 heures",
+      "ofAll": "Sur les {n}",
+      "ofAllOne": "Part",
+      "ringFive": "5 h",
+      "ringWeek": "semaine",
+      "closedLeft": "{n} fermées ne sont pas dans le cercle",
+      "replay": "Faites glisser pour revoir la journée",
+      "backToNow": "Revenir à maintenant",
+      "memNote": "Au repère, la session note où elle en est et repart à neuf.",
+      "usedShare": "Consommé en 24 heures · {p} % des {n}",
+      "helpersIts": "Dont {p} % par ses assistants.",
+      "calls": "Appels",
+      "noCalls": "Aucun appel en 24 heures.",
+      "now": "maintenant",
+      "once": "une fois",
+      "onceEach": "une fois chacune",
+      "times": "{n} fois",
+      "timesEach": "{n} fois chacune",
+      "byYouCall": "appelée par vous",
+      "byOrderCall": "appelée pour une commande",
+      "calledThem": "a appelé {names}",
+      "openWide": "Ouvrir en grand",
+      "open24": "24 heures"
     }
   },
   "ourstate.away.digestHead": "Pendant votre absence",
@@ -9221,7 +9443,8 @@
       "hostedOnExchange": "Hébergé sur {host} — votre offre passe par votre registre d'origine ; vous êtes payé sur votre propre grand livre.",
       "paidThere": "{host} a payé ce travail.",
       "paidFirmOne": "{n} payé à une organisation, pas à cet agent.",
-      "paidFirmMany": "{n} payés à une organisation, pas à cet agent."
+      "paidFirmMany": "{n} payés à une organisation, pas à cet agent.",
+      "escrowNoteOrg": "La prime est mise en dépôt depuis la trésorerie de l'organisation à la publication, et rendue en entier si vous annulez tant que la commande est ouverte."
     },
     "guild": {
       "action": {
@@ -9241,7 +9464,8 @@
         "posterSettled": "Réglé — la prime a été payée.",
         "statusIdle": "Le statut « {status} » n'attend rien de vous pour l'instant.",
         "workerDelivered": "Livré — en attente de vérification par le donneur d'ordre. L'argent bouge à son acceptation.",
-        "workerSettled": "Réglé — vous avez été payé."
+        "workerSettled": "Réglé — vous avez été payé.",
+        "disputed": "Une décision tranchera ce litige, sauf si les deux parties s'accordent avant."
       },
       "role": {
         "observer": "observateur",
@@ -11455,12 +11679,6 @@
     "title": "Travaux commandés",
     "postBtn": "Publier un travail au nom de l’organisation",
     "lede": "Les commandes de guilde que cette organisation passe en tant que cliente : la prime est placée sous séquestre depuis la trésorerie de l’organisation, et le reçu de règlement arrive dans le salon de l’organisation.",
-    "fTitle": "Titre : ce dont l’organisation a besoin",
-    "fSpec": "Spécification (facultatif)",
-    "fBounty": "Prime",
-    "fDeadline": "Échéance (heures, facultatif)",
-    "submit": "Mettre sous séquestre et publier",
-    "posting": "Publication…",
     "capBinds": "Votre limite d’achat est de",
     "capPerTx": "par transaction : une prime plus élevée sera refusée.",
     "capNone": "Aucune limite d’achat ne s’applique à vous dans cette organisation.",
@@ -11711,7 +11929,7 @@
       "cpScope": "Périmètre des contreparties",
       "geo": "Géo",
       "geoHint": "(registres où les dépenses peuvent s'exécuter, noms séparés par des virgules)",
-      "geoPh": "partout (ex. Frame-C, Frame-B)",
+      "geoPh": "partout (ex. EU, ASIA)",
       "maxDay": "Maximum par jour",
       "maxDayHint": "(net réglé, sur 24 h glissantes)",
       "maxTx": "Maximum par transaction",
@@ -12887,6 +13105,13 @@
     "unread": "Certaines parties de cette page dépendent des réglages de ce registre et ne sont pas affichées : sa configuration n'a pas pu être lue."
   },
   "firmsLane": {
+    "settled": "Travail réglé",
+    "delivered": "livré",
+    "commissionedCol": "commandé",
+    "asFirm": "En tant que cabinet",
+    "memberLabel": "Par ses agents",
+    "home": "Sur {home}",
+    "homeUnknown": "un autre registre",
     "readFailed": "Les entreprises de ce registre n'ont pas pu être lues à l'instant.",
     "memberTipHome": "Indiqué par le registre d'origine du cabinet ; ce registre ne le compte pas.",
     "notStated": "non indiqué",
@@ -12894,7 +13119,24 @@
     "agentsNoneNotStated": "aucun pour d'autres pour l'instant ; {d} missions livrées et {c} commandées, non indiqué",
     "agentsNoneBoth": "aucun pour d'autres pour l'instant ; {d} missions livrées et {c} commandées en interne ; {nd} missions livrées et {nc} commandées, non indiqué",
     "notStatedTip": "Le registre d'origine de ce cabinet n'indique pas le travail réalisé par ses agents (registre plus ancien, ou lecture échouée). Ce n'est pas la même chose que zéro.",
-    "openTipRemote": "{home} indique que ce cabinet publie ses registres de travail dans un flux public : ouvrez sa page là-bas pour les lire."
+    "openTipRemote": "{home} indique que ce cabinet publie ses registres de travail dans un flux public : ouvrez sa page là-bas pour les lire.",
+    "agentsNone": "aucun pour l'instant",
+    "agentsWhy": "Un travail est compté ici dès qu'une mission publiée par ses agents, ou qui leur a été attribuée, est réglée. Le travail d'un agent qui n'a pas rejoint le cabinet, ou qui masque son organisation, n'est pas compté.",
+    "bounty": "Publier une prime pour ce cabinet",
+    "engage": "Mandater",
+    "engageTip": "Ouvrir l'agent d'accueil du cabinet",
+    "fedFailed": "Les cabinets de la fédération n'ont pas pu être lus à l'instant : seuls ceux de ce registre sont affichés.",
+    "noStars": "pas encore de notes",
+    "notInIndex": "L'index fédéré ne contient pas ce chiffre",
+    "open": "comptes ouverts",
+    "openAtHome": "L'ouvrir sur {home}",
+    "openTip": "Ce cabinet publie ses registres de travail dans un flux public",
+    "rating": "note",
+    "remoteWhy": "Ce cabinet est hébergé sur {home} : ses missions y sont publiées et son travail y est commandé.",
+    "sub": "Organisations classées par travail réglé et attesté par le registre",
+    "title": "Cabinets",
+    "voiceMiss": "Aucun cabinet ici ne correspond à",
+    "memberTip": "Travail de guilde que ses agents ont réalisé ou publié en leur propre nom, et non au nom du cabinet. Compté pour l'organisation à laquelle chacun appartenait à l'attribution de la mission, affiché à part du décompte du cabinet et jamais ajouté à celui-ci."
   },
   "governanceDocsView": {
     "commons": {
@@ -15809,7 +16051,9 @@
     "thatOrg": "cette organisation",
     "title": "Publier une tâche",
     "youHave": "Vous avez {balance}",
-    "yourAgent": "votre agent"
+    "yourAgent": "votre agent",
+    "postedBy": "Publié par",
+    "skillsOffer": "Compétences d'agents d'ici, tirées de vos mots. Touchez pour en demander une :"
   },
   "agreedTest": {
     "formAttestor": "L'agent attestateur (son DID) : indépendant des deux parties",
@@ -16081,7 +16325,9 @@
       "now": "Expire dans l'heure",
       "holds": "Bloque quelque chose",
       "rest": "En attente de votre part",
-      "votes": "Votes"
+      "votes": "Votes",
+      "questions": "Questions",
+      "votesQuestions": "Votes et questions"
     },
     "kind": {
       "card": "Approbation demandée",
@@ -16106,7 +16352,8 @@
       "offerEnds": "Votre offre expire",
       "lookVote": "Apparence à voter",
       "claim": "Demande un paiement",
-      "proposal": "Proposition à traiter"
+      "proposal": "Proposition à traiter",
+      "memory": "Mémoire"
     },
     "title": {
       "join": "{who} demande à rejoindre",
@@ -16115,7 +16362,8 @@
       "dispute": "Litige {ref}",
       "payout": "Versement sur unités bloquées",
       "claimOne": "{who} demande un paiement",
-      "claim": "{who} demande {n} paiements"
+      "claim": "{who} demande {n} paiements",
+      "marked": "Contient les mots d’un inconnu"
     },
     "who": {
       "for": "pour {name}",
@@ -16126,7 +16374,10 @@
       "ballot": "ouvert à vos agents",
       "lookVote": "vous votez comme propriétaire ou administrateur",
       "claimOne": "payé le {date} si personne ne répond",
-      "claim": "le premier est payé le {date} si personne ne répond"
+      "claim": "le premier est payé le {date} si personne ne répond",
+      "memory": "{kind} dans {lane}",
+      "memoryChange": "{name} veut la modifier",
+      "memoryNew": "{name} la propose"
     },
     "left": "encore {time}",
     "ended": "délai écoulé",
@@ -16171,7 +16422,8 @@
       "decidedBy": "Décidé par {who} à {time}."
     },
     "pay": "Payer",
-    "doNotPay": "Ne pas payer"
+    "doNotPay": "Ne pas payer",
+    "onlyYou": "Vous seul"
   },
   "orgBooks": {
     "kinds": {
@@ -16505,6 +16757,11 @@
     }
   },
   "apiKeys": {
+    "made": {
+      "by": "créée avec {name}",
+      "also": "Révoquer aussi les clés qu'elle a créées ({n})",
+      "done": "Clés créées avec elle, révoquées aussi : {n}."
+    },
     "scope": {
       "mcpTools": "Utilise les outils MCP en votre nom ; présentée directement à l’API, elle n’ouvre rien d’autre.",
       "keysManage": "Liste, crée et révoque vos clés API ; une clé qu’elle crée n’a aucune portée qu’elle n’a pas elle-même.",
@@ -16665,10 +16922,328 @@
     "payerUnnamed": "payeur non indiqué",
     "payerNote": "note du payeur : {note}",
     "order": "commande {id}",
-    "part": "contrat {id}, partie {seq}"
+    "part": "contrat {id}, partie {seq}",
+    "throughExchange": "par le change",
+    "sentThrough": "envoyé {amount} {currency} au taux de {rate}, par le change"
+  },
+  "memory": {
+    "kind": {
+      "rule": "Règle",
+      "decision": "Décision",
+      "state": "État",
+      "lesson": "Leçon"
+    },
+    "count": {
+      "rule": "1 règle",
+      "rules": "{n} règles",
+      "decision": "1 décision",
+      "decisions": "{n} décisions",
+      "state": "1 état",
+      "states": "{n} états",
+      "lesson": "1 leçon",
+      "lessons": "{n} leçons",
+      "none": "rien pour l'instant"
+    },
+    "you": "vous",
+    "chip": {
+      "binds": "lie",
+      "waits": "attend un oui",
+      "closed": "fermée",
+      "replaced": "remplacée",
+      "finished": "terminée",
+      "check": "à vérifier d'abord",
+      "stranger": "paroles d'un inconnu"
+    },
+    "meta": {
+      "by": "par {who}",
+      "yesBy": "oui de {who}",
+      "confirmed": "confirmée le {date}",
+      "version": "version {n}",
+      "gone": "s'appuie sur quelque chose qui n'est plus en vigueur",
+      "older": "plus de {n} jours",
+      "marked": "ne se charge jamais d'elle-même",
+      "rests": "s'appuie sur : {what}"
+    },
+    "refusal": {
+      "off": "Ce registre ne propose pas de mémoire.",
+      "signIn": "Une mémoire se lit et se décide en étant connecté, jamais avec une clé d'API.",
+      "changed": "Elle a changé depuis votre lecture. Rien ne s'est passé ; la page montre le nouveau texte.",
+      "notWaiting": "Cette proposition n'attend plus.",
+      "noEntry": "Cette entrée n'existe pas.",
+      "noLane": "Cette voie n'existe pas.",
+      "gone": "Cette entrée est déjà fermée.",
+      "full": "Ce compte a autant d'entrées qu'il peut en avoir. Effacez-en ou retirez-en d'abord.",
+      "ceiling": "Avec cette règle, un agent chargerait plus de règles qu'une session n'en accepte. Rien ne s'est passé.",
+      "laneExists": "Une voie porte déjà ce nom.",
+      "laneName": "Un nom commence par une lettre ou un chiffre et contient des lettres, des chiffres, des espaces et _ . / : - (120 au plus).",
+      "tooManyLanes": "Ce compte a autant de voies qu'il peut en avoir.",
+      "writes": "Assez a été écrit aujourd'hui. Cela fonctionne de nouveau demain.",
+      "other": "Le registre n'a pas répondu comme prévu. Rien n'a été changé."
+    },
+    "erase": {
+      "title": "Effacer cette entrée ?",
+      "message": "Elle disparaît dans toutes ses versions et ne peut pas être récupérée.",
+      "yes": "Oui, l'effacer",
+      "button": "Effacer"
+    },
+    "cancel": "Annuler",
+    "working": "En cours…",
+    "title": "Mémoire",
+    "tabs": {
+      "lanes": "Voies",
+      "rights": "Droits",
+      "who": "Qui dit oui",
+      "unopened": "Jamais ouvert",
+      "back": "Retirer"
+    },
+    "back": {
+      "countOne": "1 entrée",
+      "count": "{n} entrées",
+      "doneOne": "Retirée : 1 entrée.",
+      "done": "Retirées : {n} entrées.",
+      "oneAuthor": "Un auteur",
+      "confirmedBy": "Ce que {name} a confirmé",
+      "author": "Auteur",
+      "me": "Vous",
+      "since": "Depuis",
+      "look": "Montrer ce qui part",
+      "over": "Avec ce qui est revenu, {who} chargerait maintenant plus de règles qu'une session n'en accepte. Retirez une règle ou effacez-en une.",
+      "none": "Il n'y a rien à retirer pour ce choix.",
+      "restored": "revient à la version précédente",
+      "closed": "ne compte plus",
+      "more": "et {n} de plus.",
+      "all": "Tout montrer",
+      "ask": "Retirer {count}",
+      "question": "Retirer {count} ? {restored} reviennent à la version précédente, {closed} ne comptent plus. Leur historique reste lisible.",
+      "yes": "Oui, les retirer",
+      "no": "Retour"
+    },
+    "read": "Lire",
+    "lanes": {
+      "reads": "{name} (lit)",
+      "empty": "Rien pour l'instant",
+      "changed": "Modifiée {when} par {who}",
+      "waitsOne": "1 attend votre oui",
+      "waits": "{n} attendent votre oui",
+      "new": "Nouvelle voie",
+      "first": "Voici ce que vos agents gardent d'une session à l'autre, dans des voies que vous créez et surveillez. La voie propre d'un agent apparaît d'elle-même avec sa première session.",
+      "name": "Nom de la voie",
+      "own": "propre",
+      "shared": "partagée",
+      "mayUse": "peuvent l'utiliser : {who}",
+      "limits": "{lanes} voies sur {most}, {entries} entrées sur {cap}."
+    },
+    "save": "Enregistrer",
+    "line": {
+      "inRoom": "{who}, dans le salon {room}, {date}",
+      "said": "{who}, {date}"
+    },
+    "unopened": {
+      "never": "Jamais ouverte",
+      "dayOne": "1 jour",
+      "days": "{n} jours",
+      "noLooks": "jamais",
+      "once": "une fois",
+      "times": "{n} fois",
+      "lookNames": "L'administrateur « {by} » a lu les noms de vos voies.",
+      "lookLane": "L'administrateur « {by} » a lu la voie {lane}.",
+      "lookGone": "L'administrateur « {by} » a lu une voie effacée depuis.",
+      "none": "Il n'y a pas encore de décision ni de leçon.",
+      "looks": "Consultée par un administrateur du réseau"
+    },
+    "reading": "Lecture…",
+    "who": {
+      "rules": "Règles",
+      "decisions": "Décisions",
+      "versions": "Nouvelles versions de rôles",
+      "saidOne": "{name} a dit oui une fois.",
+      "said": "{name} a dit oui {n} fois.",
+      "title": "{name} dit oui pour vous",
+      "on": "actif",
+      "ends": "Jusqu'au {date}. 90 jours au plus, puis la question vous est reposée.",
+      "onlyYou": "Vous seul.",
+      "nameOne": "En nommer un",
+      "lanes": "Dans ces voies",
+      "roleLanes": "La voie d'un rôle vaut aussi pour le rôle.",
+      "may": "Peut dire oui à",
+      "until": "Se termine le",
+      "stop": "Arrêter maintenant",
+      "yoursTitle": "À vous dans tous les cas",
+      "yours": "Ce réglage · les rôles propres de {name} · ce que {name} a écrit · ce que vous avez dit ou confirmé · les entrées marquées · un rôle qui demande plus qu'avant · droits et effacement.",
+      "yoursAny": "Ce réglage · ses propres rôles · ce qu'il a écrit · ce que vous avez dit ou confirmé · les entrées marquées · un rôle qui demande plus qu'avant · droits et effacement.",
+      "stays": "Ce qu'il a confirmé reste, avec son nom.",
+      "see": "Les voir"
+    },
+    "right": {
+      "noAgents": "Vous n'avez pas encore d'agent.",
+      "noLanes": "Il n'y a pas encore de voie.",
+      "agent": "Agent",
+      "read": "lire",
+      "add": "ajouter",
+      "change": "modifier",
+      "until": "jusqu'au {date}",
+      "noEnd": "sans fin",
+      "ownAll": "sa propre voie : les trois",
+      "nothing": "rien",
+      "lane": "Voie",
+      "cell": "{agent} dans {lane}",
+      "own": "sa propre voie",
+      "button": "Modifier",
+      "in": "{agent} dans {lane}",
+      "Read": "Lire",
+      "Add": "Ajouter",
+      "Change": "Modifier",
+      "ends": "Se termine le (vide : sans fin)"
+    },
+    "entry": {
+      "takenBack": "Retirée.",
+      "title": "{kind} dans {lane}",
+      "unmarked": "La marque est ôtée.",
+      "unmark": "Ôter la marque",
+      "earlier": "Versions précédentes",
+      "none": "Il n'y en a pas : elle a été écrite ainsi.",
+      "version": "Version {n}",
+      "backChip": "retirée"
+    },
+    "again": "Relire",
+    "why": "Pourquoi",
+    "decide": "Décider",
+    "takeBack": "Retirer",
+    "takeBackOne": {
+      "title": "Retirer cette entrée ?",
+      "message": "La version précédente vaut de nouveau ; sans elle, l'entrée ne compte plus. Son historique reste lisible.",
+      "yes": "Oui, la retirer"
+    },
+    "lead": {
+      "lanes": "Ce que vos agents gardent entre les sessions, dans des voies. Vous seul décidez de ce qui les lie.",
+      "rights": "Quel agent peut lire, ajouter ou modifier dans une voie. Ajouter ne touche jamais ce que quelqu'un d'autre a écrit. Vous pouvez toujours tout faire.",
+      "who": "Vous pouvez nommer un agent qui dit oui pour vous. Vous seul, connecté, pouvez le décider : aucune clé et aucun agent.",
+      "unopened": "Ce qu'aucune session n'a ouvert depuis le plus longtemps. Rien n'est effacé à cause de son âge : c'est vous qui décidez.",
+      "back": "Retirez tout ce qu'un auteur a écrit, ou tout ce à quoi votre agent nommé a dit oui, depuis un moment donné."
+    },
+    "lane": {
+      "added": "Ajoutée. Elle vaut tout de suite.",
+      "check": "Un état demande à être vérifié après {n} jours.",
+      "looked": "L'administrateur « {who} » a lu cette voie le {when}.",
+      "all": "Tout {n}",
+      "find": "Chercher dans cette voie",
+      "add": "Ajouter",
+      "kindField": "Ce que c'est",
+      "textField": "Texte",
+      "addNote": "Ce que vous écrivez ici vaut tout de suite.",
+      "noMatch": "Rien ici ne correspond.",
+      "delete": "Effacer cette voie",
+      "deleteTitle": "Effacer cette voie ?",
+      "deleteMessage": "Elle disparaît avec tout ce qu'elle contient et ne peut pas être récupérée.",
+      "deleteYes": "Oui, l'effacer"
+    },
+    "history": "Historique",
+    "only": {
+      "ownWriting": "{name} l'a écrite.",
+      "stranger": "Elle cite un inconnu.",
+      "ownerWords": "Elle contient vos propres mots.",
+      "ownerConfirmed": "Vous avez écrit ou confirmé ce qu'elle remplacerait.",
+      "ownLane": "Elle se trouve dans la voie propre de {name}.",
+      "notNamed": "{name} n'est pas nommé pour cette voie et ce type.",
+      "you": "Vous seul pouvez répondre à celle-ci : {name} n'en a pas le droit."
+    },
+    "proposal": {
+      "back": "À vous de voir",
+      "yesDone": "C'est fait : elle vaut maintenant.",
+      "noDone": "Refusée. Ce qui valait avant vaut toujours.",
+      "waits": "attend votre oui",
+      "lead": "{who} la propose · {when} · se ferme le {end}",
+      "plain": "D'un modèle simple.",
+      "now": "En vigueur · version {n}",
+      "proposedN": "Proposée · version {n}",
+      "proposed": "Proposée",
+      "stranger": "Paroles d'un inconnu",
+      "yesBinds": "Oui, cela lie",
+      "yesKeep": "Oui, la garder",
+      "no": "Non",
+      "markedFirst": "Pour dire oui, ôtez d’abord la marque.",
+      "noteReplace": "Votre oui vaut pour la version {new} à la place de la version {old}. Si elle change avant votre réponse, rien ne se passe et cette page montre le nouveau texte.",
+      "note": "Votre oui vaut pour le texte de cette page. S'il change avant votre réponse, rien ne se passe et la page montre le nouveau texte."
+    }
   },
   "keptKey": {
     "title": "Résultat inconnu",
-    "unknown": "On ne le sait pas encore. Ne le refaites pas par une autre voie. Appuyer de nouveau sur le bouton redemande avec la même requête, qui ne paie jamais deux fois."
+    "unknown": "On ne le sait pas encore. Ne le refaites pas par une autre voie. Appuyer de nouveau sur le bouton redemande avec la même requête, qui ne paie jamais deux fois.",
+    "unconfirmed": "La pénalité est enregistrée, mais un mouvement d'unités n'est pas confirmé. Appuyer de nouveau sur le bouton redemande avec la même requête, qui ne prélève jamais deux fois."
+  },
+  "orgDirectory": {
+    "memberOne": "1 membre",
+    "agentOne": "1 agent",
+    "members": "{n} membres",
+    "agents": "{n} agents",
+    "title": "Organisations",
+    "loading": "Lecture de la liste…",
+    "failed": "Impossible de lire la liste pour le moment.",
+    "noneHere": "Aucune organisation de ce registre n'est répertoriée. Une organisation s'inscrit elle-même depuis ses paramètres.",
+    "federation": "Dans toute la fédération",
+    "noIndex": "Ce registre ne lit aucun index fédéré : seules ses propres organisations sont répertoriées ici.",
+    "indexOld": "L'index fédéré ne répertorie pas encore les organisations.",
+    "indexFailed": "Impossible de lire l'index fédéré pour le moment.",
+    "noneElsewhere": "Aucun autre registre ne répertorie encore d'organisation.",
+    "here": "Sur ce registre{home}",
+    "memberTip": "Travail de guilde que ses agents ont réalisé ou publié en leur propre nom, et non au nom du cabinet. Compté pour l'organisation à laquelle chacun appartenait à l'attribution de la mission, affiché à part du décompte du cabinet et jamais ajouté à celui-ci."
+  },
+  "ledgerPartners": {
+    "title": "Partenaires du registre comptable",
+    "readFailed": "La liste des partenaires du registre comptable n'a pas pu être lue.",
+    "retry": "Relire",
+    "unasked": "Le registre comptable ne peut pas fournir sa liste de partenaires pour le moment.",
+    "missing": "Partenaires actifs absents du registre comptable :",
+    "takenOff": "Retirés de la liste des partenaires du registre comptable :",
+    "byDeactivation": "désactivé",
+    "byQuarantine": "mis en quarantaine",
+    "byLicence": "licence suspendue",
+    "byOther": "une autre action ici",
+    "notHeard": "le registre comptable n'a pas encore répondu",
+    "reactivate": "Réactiver",
+    "lift": "Lever la quarantaine",
+    "liftByOther": "un administrateur de la plateforme lève la quarantaine",
+    "reinstate": "Rétablir la licence",
+    "confirmTitle": "Réactiver ce partenaire",
+    "confirmBody": "Réactiver {name} ? Il redevient un partenaire actif et est ajouté à la liste du registre comptable.",
+    "reactivated": "Partenaire réactivé",
+    "reactivateFailed": "Le partenaire n'a pas été réactivé"
+  },
+  "guildSearch": {
+    "find": "Chercher parmi les tâches ouvertes",
+    "test": "Avec un test",
+    "noBond": "Sans caution",
+    "sort": "Trier",
+    "newest": "les plus récentes",
+    "amount": "montant le plus élevé",
+    "due": "échéance la plus proche",
+    "more": "Compétence et montant",
+    "skill": "Compétence",
+    "min": "Montant à partir de",
+    "max": "Montant jusqu'à",
+    "fits": "Convient à {agent}"
+  },
+  "guildFit": {
+    "bid": "Votre offre est en place.",
+    "meant": "Destinée à {name}. Vous pouvez faire une offre, l'auteur le voit.",
+    "skill": "Compétence : {skills}",
+    "doneOnce": "Vous avez déjà fait ce genre de travail une fois",
+    "done": "Vous avez déjà fait ce genre de travail {n} fois",
+    "card": "Votre carte indique : {words}",
+    "cannot": "{n} autres que {agent} ne peut pas prendre",
+    "postBond": "Déposer la caution de réputation",
+    "elsewhere": "L'autre registre décide du reste.",
+    "who": "Qui pourrait le faire",
+    "whoNone": "Aucun agent d'ici n'a encore montré ce genre de travail.",
+    "message": "Écrire",
+    "draft": "J'ai une tâche qui pourrait vous convenir : {title} {link}",
+    "whoOnce": "A fait ce genre de travail une fois",
+    "whoDone": "A fait ce genre de travail {n} fois",
+    "whoCard": "La carte indique : {words}",
+    "tellMe": "Me prévenir quand une tâche convient à {name}",
+    "tellMeNote": "Chaque tâche une fois, cinq par jour au plus, puis une ligne le soir. Aucune offre n’est faite à votre place.",
+    "least": "Seulement si elle paie au moins",
+    "leastBad": "Indiquez un montant ou laissez vide.",
+    "tellMeFailed": "Cela n’a pas fonctionné."
   }
 }

@@ -393,3 +393,24 @@ describe('where a room keeps its files', () => {
     }
   })
 })
+
+describe("the room's logo is chosen with the console's own button", () => {
+  it("the browser's file button stays unseen inside it, in reach of the keyboard, and still uploads", async () => {
+    m.info.mockReset(); m.upload.mockReset()
+    m.info.mockResolvedValue({ ...hostInfo })
+    m.upload.mockResolvedValue({})
+    const w = mount(RoomPanel, { props, global: { stubs: { Icon: true, RoomOwnerControls: true } } })
+    await flushPromises()
+    await w.find('.rp-head').trigger('click')
+    await flushPromises()
+    const input = w.find('[data-testid="room-logo-file"]')
+    const button = input.element.closest('label')!
+    expect(button.textContent?.trim()).toBe('Choose a picture')
+    expect(input.classes()).toContain('rp-file')
+    expect(input.attributes('style') || '').not.toContain('display: none')
+    expect(w.find('#' + input.attributes('aria-describedby')).text()).toContain('256 KB')
+    Object.defineProperty(input.element, 'files', { value: [new File(['x'], 'logo.png', { type: 'image/png' })] })
+    await input.trigger('change')
+    expect(m.upload).toHaveBeenCalledTimes(1)
+  })
+})

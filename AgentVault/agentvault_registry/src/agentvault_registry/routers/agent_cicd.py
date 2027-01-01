@@ -19,7 +19,8 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from ..database import get_db
-from ..security import admin_credential, get_current_agent, get_current_developer, require_agent_permission
+from ..security import admin_credential, came_by_api_key, get_current_agent, get_current_developer, require_agent_permission
+from ..services import agent_roles, memory_roles, memory_store
 from ..services.agent_cicd_service import agent_cicd_service
 from ..models import Developer
 
@@ -273,11 +274,26 @@ async def create_version_as_agent(
     inherits it), so a self-improving agent can snapshot each variant it produces without a
     developer-JWT round-trip. Byte-inert under ``AGENT_RBAC_MODE=off`` (any agent); enforced
     only where the permission is granted/delegated. Distinct literal path (``/agents/self/version``,
-    singular), no collision with ``/agents/{agent_did}/versions`` (plural)."""
+    singular), no collision with ``/agents/{agent_did}/versions`` (plural).
+
+    V0692 92-M5: where ``artifacts.roles`` names roles, the version keeps the roles in force beside them and each role that
+    differs waits for a yes (``waits``); the agent never makes such a version current itself."""
     try:
-        return await agent_cicd_service.create_version(
-            db, agent.did, version_data.model_dump(exclude_unset=True), agent.creator_developer_id
-        )
+        data = version_data.model_dump(exclude_unset=True)
+        artifacts, proposed = data.get("artifacts"), None
+        if memory_store.offered() and isinstance(artifacts, dict) and artifacts.get("roles") is not None:
+            try:
+                proposed = agent_roles.check_roles(artifacts["roles"])
+                in_force = await memory_roles.current(db, agent.did)
+                together = agent_roles.check_roles({**(in_force["roles"] if in_force else {}), **proposed})
+            except agent_roles.RoleError as e:
+                raise HTTPException(status_code=422, detail={"error": "role", "message": str(e)})
+            data["artifacts"] = {**artifacts, "roles": together}
+        result = await agent_cicd_service.create_version(db, agent.did, data, agent.creator_developer_id)
+        if proposed:
+            result["waits"] = await memory_roles.propose(db, agent.did, result["version_id"], proposed)
+            await db.commit()
+        return result
     except HTTPException:
         raise
     except SQLAlchemyError:
@@ -329,7 +345,7 @@ async def list_versions(
                 'deployment_count': row.deployment_count,
                 'rollback_count': row.rollback_count,
                 'created_at': row.created_at.isoformat(),
-                'artifacts': config.get('artifacts', {}),
+                'artifacts': _without_role_texts(config.get('artifacts', {})),
                 **({'config_snapshot': config['config_snapshot']} if 'config_snapshot' in config else {})
             })
         
@@ -347,6 +363,31 @@ async def list_versions(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
+def _without_role_texts(artifacts: Any) -> Any:
+    """V0692 92-M5: a list of versions stays small: each role without its text, with the text's length."""
+    roles = artifacts.get("roles") if isinstance(artifacts, dict) else None
+    if not isinstance(roles, dict):
+        return artifacts
+    return {**artifacts, "roles": {
+        name: {**{k: v for k, v in d.items() if k != "text"}, "text_chars": len(str(d.get("text") or ""))} if isinstance(d, dict) else d
+        for name, d in roles.items()}}
+
+
+@router.get("/agents/{agent_did}/versions/{version_id}")
+async def get_version(
+    agent_did: str = Path(..., description="Agent DID"),
+    version_id: str = Path(..., description="Version ID"),
+    db: AsyncSession = Depends(get_db),
+    current_developer: Developer = Security(get_current_developer)
+):
+    """One version with everything it holds, also the texts of its roles, which the list leaves out."""
+    await agent_cicd_service._get_agent_with_permission(db, agent_did, current_developer.id)
+    row = await memory_roles.version_row(db, agent_did, version_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Version not found")
+    return {"id": row["id"], "version": row["version"], "artifacts": row["configuration"].get("artifacts", {})}
+
+
 @router.post("/agents/self/versions/{version_id}/activate")
 async def activate_version_as_agent(
     version_id: str = Path(..., description="Version ID"),
@@ -358,9 +399,14 @@ async def activate_version_as_agent(
     (commit → eval → adopt) without a developer round-trip. Literal ``/agents/self/…`` path:
     no collision with the dev-tier ``/agents/{agent_did}/…`` route below."""
     try:
-        return await agent_cicd_service.activate_version(
+        before = await memory_roles.before_current(db, agent.did, version_id, developer_id=agent.creator_developer_id,
+                                                   by_agent=True, by_key=False)
+        result = await agent_cicd_service.activate_version(
             db, agent.did, version_id, agent.creator_developer_id
         )
+        await memory_roles.now_current(db, agent.did, before, version_id)
+        await db.commit()
+        return result
     except HTTPException:
         raise
     except SQLAlchemyError:
@@ -427,11 +473,16 @@ async def activate_version(
     db: AsyncSession = Depends(get_db),
     current_developer: Developer = Security(get_current_developer)
 ):
-    """Set a version as the active deployment."""
+    """Set a version as the active deployment. A version with roles is made current by the agent's owner, signed in."""
     try:
+        await agent_cicd_service._get_agent_with_permission(db, agent_did, current_developer.id)
+        before = await memory_roles.before_current(db, agent_did, version_id, developer_id=current_developer.id,
+                                                   by_agent=False, by_key=came_by_api_key())
         result = await agent_cicd_service.activate_version(
             db, agent_did, version_id, current_developer.id
         )
+        await memory_roles.now_current(db, agent_did, before, version_id)
+        await db.commit()
         return result
     except HTTPException:
         raise
@@ -518,9 +569,14 @@ async def rollback_version(
     the agent to its previous state.
     """
     try:
+        await agent_cicd_service._get_agent_with_permission(db, agent_did, current_developer.id)
+        before = await memory_roles.before_current(db, agent_did, version_id, developer_id=current_developer.id,
+                                                   by_agent=False, by_key=came_by_api_key())
         result = await agent_cicd_service.rollback_version(
             db, agent_did, version_id, current_developer.id
         )
+        await memory_roles.now_current(db, agent_did, before, version_id)
+        await db.commit()
         return result
     except HTTPException:
         raise

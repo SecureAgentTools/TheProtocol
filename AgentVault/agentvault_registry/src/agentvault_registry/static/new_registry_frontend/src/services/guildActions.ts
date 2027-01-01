@@ -2,7 +2,7 @@
  * services/guildActions.ts — §POCKETBRIDGE2 W5 (#PK18, the guild brain).
  *
  * ONE derivation of "who am I on this order and what can I do about it",
- * shared by PocketEarn, BridgeWorkView and GuildBoard. Before this module the
+ * shared by PocketEarn, BridgeWorkView and the order page. Before this module the
  * NEEDS YOU queue advertised "work awarded to you" and "deliveries to verify"
  * while Pocket could only browse and bid — doors onto walls (the §R5 class).
  *
@@ -38,6 +38,9 @@ export function roleOn(order: GuildOrderLike | null | undefined, myDid: string |
   if (String(order.worker_did || '') === myDid) return 'worker'
   return 'observer'
 }
+
+/** a dispute may carry a proposal that waits for this reader, so the note never says there is nothing to do */
+const DISPUTED = 'A ruling decides this dispute, unless both sides agree first.'
 
 const st = (o: GuildOrderLike | null | undefined) => String(o?.status || '').toLowerCase()
 
@@ -80,6 +83,8 @@ export function actionsFor(order: GuildOrderLike | null | undefined, myDid: stri
       note = 'Settled — the bounty has been paid.'; noteKey = 'posterSettled'
     } else if (s === 'cancelled' || s === 'canceled') {
       note = 'Cancelled.'; noteKey = 'cancelled'
+    } else if (s === 'disputed') {
+      note = DISPUTED; noteKey = 'disputed'
     } else {
       note = `Status "${s}" needs nothing from you right now.`; noteKey = 'statusIdle'; noteParams = { status: s }
     }
@@ -92,6 +97,8 @@ export function actionsFor(order: GuildOrderLike | null | undefined, myDid: stri
       note = 'Delivered — waiting on the poster to verify. Money moves at their acceptance.'; noteKey = 'workerDelivered'
     } else if (s === 'settled') {
       note = 'Settled — you have been paid.'; noteKey = 'workerSettled'
+    } else if (s === 'disputed') {
+      note = DISPUTED; noteKey = 'disputed'
     } else {
       note = `Status "${s}" needs nothing from you right now.`; noteKey = 'statusIdle'; noteParams = { status: s }
     }

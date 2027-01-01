@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from agentvault_registry import models
 from agentvault_registry.database import get_db
 from agentvault_registry.security import admin_credential, get_current_developer_optional
+from agentvault_registry.services import guild_fit
 from agentvault_registry.services import work_items as wi
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,14 @@ async def list_work_items(
     registry: Optional[str] = Query(None, max_length=16, description="here or elsewhere: where the other party is homed."),
     has_test: Optional[bool] = Query(None, description="Work that carries an agreed test (where agreed tests are served)."),
     in_dispute: Optional[bool] = Query(None, description="Work in dispute."),
+    q: Optional[str] = Query(None, max_length=400, description="Open tasks (scope=board): up to 6 words, each in the title, the text or the skills."),
+    skill: Optional[str] = Query(None, max_length=255, description="Open tasks: one skill the task names."),
+    min_amount: Optional[str] = Query(None, max_length=30, description="Open tasks: the bounty at least."),
+    max_amount: Optional[str] = Query(None, max_length=30, description="Open tasks: the bounty at most."),
+    no_bond: Optional[bool] = Query(None, description="Open tasks without collateral (true) or with one (false)."),
+    sort: Optional[str] = Query(None, max_length=16, description="newest (default), amount (highest first) or due (nearest deadline first)."),
+    fits: Optional[str] = Query(None, max_length=255, description="Open tasks: an agent's DID (its own token or its owner's). Each row then "
+                                                                  "carries `fit`: may it bid, why not, why the task fits it."),
     limit: int = Query(wi.DEFAULT_LIMIT, ge=1, le=wi.MAX_LIMIT, description="Items on a page (1 to 100)."),
     cursor: Optional[str] = Query(None, max_length=600, description="The next_cursor of the page before."),
     dev: Optional[models.Developer] = Depends(get_current_developer_optional),
@@ -88,17 +97,27 @@ async def list_work_items(
     null where nothing names one, never an address), your role, the amount, the state as a word and a phase, the deadline, the agreed test,
     the relation label, a dispute mark and the hold state (an organization's rule holding the work, with the approval it waits for).
 
-    Newest first; `next_cursor` asks for the next page, and a page boundary inside one instant loses nothing and repeats nothing.
+    Newest first unless `sort` says otherwise; `next_cursor` asks for the next page, and a page boundary inside one instant loses nothing and repeats nothing.
     `filters.applied` echoes every filter that ran with its value; `filters.not_applied` names every query parameter that did not, with
     the reason (an unknown name is never dropped in silence).
     """
     params = {"scope": scope, "role": role, "kind": kind, "state": state, "agent": agent, "org": org, "registry": registry,
-              "has_test": has_test, "in_dispute": in_dispute}
+              "has_test": has_test, "in_dispute": in_dispute, "q": q, "skill": skill, "min_amount": min_amount, "max_amount": max_amount,
+              "no_bond": no_bond, "sort": sort, "fits": fits}
+    agent_did = None
+    if fits and scope == "board":
+        from agentvault_registry.routers.guild import _fits_agent
+        agent_did = await _fits_agent(request, db, fits)
     try:
         applied, not_applied = wi.parse_filters(params, query_keys=list(request.query_params.keys()), developer=dev is not None,
                                                 admin=bool(dev is not None and admin_credential(dev)), tests_served=wi.served()["tests"])
-        return await wi.read_page(db, applied=applied, not_applied=not_applied, cursor=cursor, limit=limit,
+        page = await wi.read_page(db, applied=applied, not_applied=not_applied, cursor=cursor, limit=limit,
                                   developer_id=getattr(dev, "id", None))
+        if agent_did:
+            orders = [{"id": i["order_id"]} for i in page["items"] if i.get("order_id")]
+            found = await guild_fit.verdicts(db, orders, agent_did)
+            page["items"] = [{**i, "fit": found.get(i.get("order_id"))} for i in page["items"]]
+        return page
     except wi.WorkItemsRefusal as e:
         raise _refused(e)
     except SQLAlchemyError as e:

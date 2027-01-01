@@ -249,6 +249,15 @@ async def test_a_purchase_whose_payout_failed_finishes_from_its_record_without_a
     assert await _count(world, "SELECT status FROM contract_template_purchases WHERE template_id = 'ctpl_r'") == "done"
 
 
+async def test_a_second_press_on_a_bought_contract_template_moves_nothing_more(world, money, monkeypatch):
+    """92-UK: the purchase reads no Idempotency-Key; the one record per template and buyer holds the second press."""
+    await _contract_template(world, "ctpl_2x", 8)
+    assert (await _buy_contract_template(world, "ctpl_2x"))["ok"] is True
+    again = await _buy_contract_template(world, "ctpl_2x")
+    assert again == {"ok": True, "already": "purchased"}, again
+    assert len(money.deposits) == 1 and len(money.payouts) == 1, (money.deposits, money.payouts)
+
+
 async def test_a_payout_that_failed_leaves_the_record_pending_and_a_502(world, money, monkeypatch):
     monkeypatch.setenv("AGENT_RBAC_MODE", "enforce")
     await _contract_template(world, "ctpl_q", 8)

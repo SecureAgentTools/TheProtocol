@@ -37,16 +37,16 @@
       </div>
       <div class="ih-stat ih-stat-cyan">
         <span class="ih-stat-label">SPIRE Entries</span>
-        <span class="ih-stat-value">{{ data.summary.agent_entries }}<span class="ih-stat-dim"> / {{ data.summary.total_spire_entries }}</span></span>
-        <span class="ih-stat-sub">{{ data.summary.service_entries }} svc &middot; {{ data.summary.operator_entries }} op</span>
+        <span class="ih-stat-value">{{ read(data.summary.agent_entries) }}<span class="ih-stat-dim"> / {{ read(data.summary.total_spire_entries) }}</span></span>
+        <span class="ih-stat-sub">{{ read(data.summary.service_entries) }} svc &middot; {{ read(data.summary.operator_entries) }} op</span>
       </div>
       <div class="ih-stat" :class="data.summary.orphan_entries > 0 ? 'ih-stat-warn' : 'ih-stat-muted'">
         <span class="ih-stat-label">Orphans</span>
-        <span class="ih-stat-value">{{ data.summary.orphan_entries }}</span>
+        <span class="ih-stat-value">{{ read(data.summary.orphan_entries) }}</span>
       </div>
       <div class="ih-stat" :class="data.summary.missing_entries > 0 ? 'ih-stat-bad' : 'ih-stat-muted'">
         <span class="ih-stat-label">Missing</span>
-        <span class="ih-stat-value">{{ data.summary.missing_entries }}</span>
+        <span class="ih-stat-value">{{ read(data.summary.missing_entries) }}</span>
       </div>
     </div>
 
@@ -56,7 +56,7 @@
         Agents <span class="ih-tab-count">{{ data.enrolled.length + data.revoked.length + data.orphans.length }}</span>
       </button>
       <button class="ih-tab" :class="{ 'ih-tab-active': activeTab === 'system' }" @click="activeTab = 'system'">
-        System <span class="ih-tab-count">{{ (data.services || []).length + (data.operators || []).length }}</span>
+        System <span class="ih-tab-count">{{ read((data.services || []).length + (data.operators || []).length) }}</span>
       </button>
     </div>
 
@@ -95,7 +95,7 @@
                   <svg class="ih-copy-icon" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
                 </div>
               </td>
-              <td><span class="ih-dot" :class="a.spire_entry_exists ? 'ih-dot-ok' : 'ih-dot-bad'" :title="a.spire_entry_exists ? 'SPIRE entry confirmed' : 'SPIRE entry MISSING'"></span></td>
+              <td><span class="ih-dot" :class="entry(a).dot" :title="t(entry(a).key)"></span></td>
               <td class="ih-dim">{{ timeAgo(a.enrolled_at) }}</td>
               <td><span class="ih-status-badge" :class="'ih-sb-' + a.status">{{ a.status }}</span></td>
               <td style="text-align:right;">
@@ -213,7 +213,7 @@
     <div class="ih-card">
       <div class="ih-card-header">
         <h3 class="ih-card-title">Service Entries</h3>
-        <span class="ih-badge ih-badge-green">{{ (data.services || []).length }}</span>
+        <span class="ih-badge ih-badge-green">{{ read((data.services || []).length) }}</span>
       </div>
       <p class="ih-section-desc">Core infrastructure services — registries, TEG layers, event store, cert writers.</p>
       <div v-if="(data.services || []).length > 0" class="ih-table-wrap">
@@ -241,14 +241,14 @@
           </tbody>
         </table>
       </div>
-      <p v-else class="ih-empty">No service entries found.</p>
+      <p v-else class="ih-empty">{{ spireRead ? 'No service entries found.' : t('ironhandView.notRead') }}</p>
     </div>
 
     <!-- ── OPERATOR ENTRIES ─────────────────────────────────── -->
     <div class="ih-card">
       <div class="ih-card-header">
         <h3 class="ih-card-title">Operator Entries</h3>
-        <span class="ih-badge ih-badge-green">{{ (data.operators || []).length }}</span>
+        <span class="ih-badge ih-badge-green">{{ read((data.operators || []).length) }}</span>
       </div>
       <p class="ih-section-desc">Federated operator registries — each operator has 3 entries (registry, svid-writer, teg).</p>
       <div v-if="(data.operators || []).length > 0" class="ih-table-wrap">
@@ -276,7 +276,7 @@
           </tbody>
         </table>
       </div>
-      <p v-else class="ih-empty">No operator entries found.</p>
+      <p v-else class="ih-empty">{{ spireRead ? 'No operator entries found.' : t('ironhandView.notRead') }}</p>
     </div>
 
     </template><!-- END system tab -->
@@ -321,10 +321,10 @@
     </div>
 
     <!-- ── Integrity bar ────────────────────────────────────── -->
-    <div class="ih-integrity" :class="integrityOk ? 'ih-integrity-ok' : 'ih-integrity-breach'">
-      <span class="ih-integrity-dot" :class="integrityOk ? 'ih-dot-ok' : 'ih-dot-bad'"></span>
-      <span class="ih-integrity-label">{{ integrityOk ? 'INTEGRITY OK' : 'INTEGRITY BREACH' }}</span>
-      <span class="ih-integrity-detail">{{ data.summary.orphan_entries }} orphans &middot; {{ data.summary.missing_entries }} missing</span>
+    <div class="ih-integrity" :class="integrity.box">
+      <span class="ih-integrity-dot" :class="integrity.dot"></span>
+      <span class="ih-integrity-label">{{ t(integrity.key) }}</span>
+      <span class="ih-integrity-detail">{{ spireRead ? `${data.summary.orphan_entries} orphans · ${data.summary.missing_entries} missing` : t('ironhandView.notRead') }}</span>
       <button @click="fetchData" class="ih-btn ih-btn-ghost ih-btn-sm" :disabled="refreshing">
         {{ refreshing ? 'Refreshing...' : 'Refresh' }}
       </button>
@@ -423,9 +423,20 @@ const data = ref<any>({
   orphans: [],
 })
 
-const integrityOk = computed(() =>
-  data.value.summary.orphan_entries === 0 && data.value.summary.missing_entries === 0
-)
+// V0692 92-CN point 1: an entry is there, missing, or was not looked at; a verdict and counts need a server that was read
+const loaded = ref(false)
+const spireRead = computed(() => loaded.value && data.value.summary.spire_read !== false)
+const read = (count: number | null | undefined) => (spireRead.value ? count ?? '—' : '—')
+const entry = (a: { spire_entry_exists?: boolean | null }) =>
+  a.spire_entry_exists === true ? { dot: 'ih-dot-ok', key: 'ironhandView.entryConfirmed' }
+    : a.spire_entry_exists === false ? { dot: 'ih-dot-bad', key: 'ironhandView.entryMissing' }
+      : { dot: 'ih-dot-unknown', key: 'ironhandView.entryNotChecked' }
+const integrity = computed(() => {
+  if (!spireRead.value) return { box: 'ih-integrity-unknown', dot: 'ih-dot-unknown', key: 'ironhandView.integrityNotChecked' }
+  return data.value.summary.orphan_entries === 0 && data.value.summary.missing_entries === 0
+    ? { box: 'ih-integrity-ok', dot: 'ih-dot-ok', key: 'ironhandView.integrityOk' }
+    : { box: 'ih-integrity-breach', dot: 'ih-dot-bad', key: 'ironhandView.integrityBreach' }
+})
 
 function agentName(a: any) {
   if (a.name && !a.name.startsWith('did:')) return a.name
@@ -496,6 +507,7 @@ async function fetchData() {
     // that the user sees the Retry button quickly if something is wrong.
     const res = await apiClient.get('/admin/ironhand/identities', { timeout: 15000 })
     data.value = res.data
+    loaded.value = true
   } catch (err: any) {
     if (err.code === 'ECONNABORTED' || /timeout/i.test(err.message || '')) {
       error.value = 'SPIRE server did not respond within 15 seconds. Press Retry or check the SPIRE container.'
@@ -764,6 +776,7 @@ onMounted(fetchData)
 .ih-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; }
 .ih-dot-ok { background: #00c853; box-shadow: 0 0 6px rgba(0,200,83,0.5); }
 .ih-dot-bad { background: #ff1744; box-shadow: 0 0 6px rgba(255,23,68,0.5); }
+.ih-dot-unknown { background: var(--muted); }
 
 /* ── Status badges ─────────────────────── */
 .ih-status-badge {
@@ -791,6 +804,7 @@ onMounted(fetchData)
   font-family: var(--mono); font-size: 10px;
 }
 .ih-integrity-ok { border-color: rgba(0,200,83,0.2); }
+.ih-integrity-unknown { border-color: rgba(255,171,0,0.3); }
 .ih-integrity-breach { border-color: rgba(255,23,68,0.2); background: rgba(255,23,68,0.03); }
 .ih-integrity-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
 .ih-integrity-label { font-weight: 700; letter-spacing: 0.12em; color: var(--text-bright); text-transform: uppercase; }

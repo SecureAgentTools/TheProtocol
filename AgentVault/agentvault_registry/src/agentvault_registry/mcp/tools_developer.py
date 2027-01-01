@@ -656,10 +656,11 @@ async def get_my_support_tickets(
 async def revoke_api_key(
     auth: MCPAuthContext,
     key_id: int,
+    also_made: bool = False,
 ) -> Dict[str, Any]:
     """
     Revoke a developer API key by ID. The key becomes inactive immediately.
-    DESTRUCTIVE — only revoke keys you own and intend to retire.
+    DESTRUCTIVE: only revoke keys you own and intend to retire. also_made revokes the keys this one made too.
     """
     require_developer_auth(auth)
     if key_id is None:
@@ -671,9 +672,13 @@ async def revoke_api_key(
             r = await client.delete(
                 f"{REGISTRY_SELF_URL}/api/v1/auth/api-keys/{seg(key_id)}",
                 headers={"Authorization": f"Bearer {auth.raw_token}"},
+                params={"also_made": "true"} if also_made else None,
             )
         if r.status_code in (200, 204):
-            return {"key_id": key_id, "status": "revoked", "message": f"API key {key_id} has been revoked and is no longer active."}
+            out = {"key_id": key_id, "status": "revoked", "message": f"API key {key_id} has been revoked and is no longer active."}
+            if also_made and r.status_code == 200:
+                out["also_revoked"] = r.json().get("also_revoked")
+            return out
         detail = refusal_reason(r)
         return {"error": f"revokeApiKey failed (HTTP {r.status_code}): {detail}"}
     except MCPAuthError:
@@ -2395,11 +2400,12 @@ async def get_my_api_key_detail(auth: MCPAuthContext, key_id: str) -> Dict[str, 
     return {"error": f"API key {key_id} not found"}
 
 
-async def delete_my_api_key(auth: MCPAuthContext, key_id: str) -> Dict[str, Any]:
-    """DESTRUCTIVE: deactivate (delete) one of your API keys. Owner-only."""
+async def delete_my_api_key(auth: MCPAuthContext, key_id: str, also_made: bool = False) -> Dict[str, Any]:
+    """DESTRUCTIVE: deactivate (delete) one of your API keys, with also_made the keys it made too. Owner-only."""
     if not key_id:
         return {"error": "key_id is required"}
-    return await _dev_request(auth, "DELETE", f"/api/v1/developers/me/apikeys/{seg(key_id)}")
+    return await _dev_request(auth, "DELETE", f"/api/v1/developers/me/apikeys/{seg(key_id)}",
+                              params={"also_made": "true"} if also_made else None)
 
 
 async def get_batch_agent_balances(auth: MCPAuthContext, agent_dids: list) -> Dict[str, Any]:
@@ -2798,7 +2804,7 @@ async def list_agent_builder_templates(auth: MCPAuthContext) -> Dict[str, Any]:
 
 
 async def agent_builder_generate_template(auth: MCPAuthContext, template_spec: Dict[str, Any]) -> Dict[str, Any]:
-    """Generate a new agent-builder template from a spec (creates reusable template)."""
+    """Answer the bundle (a ZIP) of an agent for a template and its settings. The route stores nothing."""
     if not isinstance(template_spec, dict):
         return {"error": "template_spec must be an object"}
     return await _dev_request(auth, "POST", "/api/v1/agent-builder/generate-template", json_body=template_spec,
@@ -3043,7 +3049,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "name": "theprotocol_getWhatWaits",
         "description": "Everything that waits for your decision, in one read: approval cards, stopped plans and changes to them, spend "
                        "requests, confirmations, bids to award, work handed in, contract parts and offers, join requests, disputes, parked "
-                       "workflow steps and, for a treasury administrator, the funding queue; then open ballots, your agents' own work and what "
+                       "workflow steps and, for a treasury administrator, the funding queue; proposals for a memory (to a signed-in session only, "
+                       "while the memory is on); then open ballots, your agents' own work and what "
                        "lapses. It decides nothing: each row says which page or tool opens it. `number` counts the decisions; `not_read` names "
                        "what could not be read. A person's session or API key; an agent asks getChatInbox.",
         "inputSchema": {"type": "object", "properties": {}}
@@ -3104,7 +3111,8 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "key_id": {"type": "integer", "description": "Numeric ID of the API key to revoke (from getMyApiKeys)"}
+                "key_id": {"type": "integer", "description": "Numeric ID of the API key to revoke (from getMyApiKeys)"},
+                "also_made": {"type": "boolean", "description": "Also revoke every key this one made, and the keys those made"}
             },
             "required": ["key_id"]
         }
@@ -3790,7 +3798,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     # ─── §pass70 Sprint 17 (Tier 3 — 12 new) ──────────────────────────────
     {"name": "theprotocol_rotateMySigningKey", "description": "DESTRUCTIVE: rotate your developer Ed25519 signing key (7d grace).", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "theprotocol_getMyApiKeyDetail", "description": "Detail for one of your API keys.", "inputSchema": {"type": "object", "properties": {"key_id": {"type": "string"}}, "required": ["key_id"]}},
-    {"name": "theprotocol_deleteMyApiKey", "description": "DESTRUCTIVE: deactivate one of your API keys.", "inputSchema": {"type": "object", "properties": {"key_id": {"type": "string"}}, "required": ["key_id"]}},
+    {"name": "theprotocol_deleteMyApiKey", "description": "DESTRUCTIVE: deactivate one of your API keys.", "inputSchema": {"type": "object", "properties": {"key_id": {"type": "string"}, "also_made": {"type": "boolean", "description": "Also deactivate every key this one made, and the keys those made"}}, "required": ["key_id"]}},
     {"name": "theprotocol_getBatchAgentBalances", "description": "Batch get balances for multiple of your agents.", "inputSchema": {"type": "object", "properties": {"agent_dids": {"type": "array", "items": {"type": "string"}}}, "required": ["agent_dids"]}},
     {"name": "theprotocol_getMyAgentBalance", "description": "Get balance for one of your agents.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
     {"name": "theprotocol_deleteMyAgentByDev", "description": "HIGHLY DESTRUCTIVE: delete one of your agents from dev account.", "inputSchema": {"type": "object", "properties": {"agent_did": {"type": "string"}}, "required": ["agent_did"]}},
@@ -3838,7 +3846,7 @@ DEVELOPER_TOOL_SCHEMAS: List[Dict[str, Any]] = [
     {"name": "theprotocol_agentBuilderGenerate", "description": "Use agent builder to generate agent template.", "inputSchema": {"type": "object", "properties": {"spec": {"type": "object"}}, "required": ["spec"]}},
     # ─── §pass70 Sprint 21 (Tier 3 — 9 new: fill remaining gaps) ──────────
     {"name": "theprotocol_listAgentBuilderTemplates", "description": "List agent-builder templates (UI scaffolds).", "inputSchema": {"type": "object", "properties": {}}},
-    {"name": "theprotocol_agentBuilderGenerateTemplate", "description": "Generate a new agent-builder template from spec.", "inputSchema": {"type": "object", "properties": {"template_spec": {"type": "object"}}, "required": ["template_spec"]}},
+    {"name": "theprotocol_agentBuilderGenerateTemplate", "description": "Answers the ZIP bundle of an agent for a template_spec (template_id, human_readable_id and the template's settings) and stores nothing on the registry.", "inputSchema": {"type": "object", "properties": {"template_spec": {"type": "object"}}, "required": ["template_spec"]}},
     {"name": "theprotocol_updateMyDeveloperProfile", "description": "DESTRUCTIVE: update developer profile fields.", "inputSchema": {"type": "object", "properties": {"profile_updates": {"type": "object"}}, "required": ["profile_updates"]}},
     {"name": "theprotocol_getDeveloperWebhookDeliveriesAlt", "description": "List a webhook's deliveries through /developers/webhooks/{id}/deliveries: {total, limit, offset, deliveries}, a shorter row than getWebhookDeliveries (no payload, no status filter).", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}, "limit": {"type": "integer", "default": 50, "minimum": 1, "maximum": 100}}, "required": ["webhook_id"]}},
     {"name": "theprotocol_testDeveloperWebhookAlt", "description": "Send a test.ping to a webhook through /developers/webhooks/{id}/test: {delivery_id, status, success, error}; refuses a disabled webhook. testWebhook sends a webhook.test and answers {success, status_code, delivery_id}.", "inputSchema": {"type": "object", "properties": {"webhook_id": {"type": "string"}}, "required": ["webhook_id"]}},

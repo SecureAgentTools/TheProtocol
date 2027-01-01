@@ -26,12 +26,14 @@
     </div>
     <p v-if="bid.firm" class="omb-note" :data-testid="`${prefix}-mybid-firm`">{{ t('guildMine.firmThere', 'A bid for your organization is not changed there: take it back and bid again.') }}</p>
     <p v-if="error" class="omb-err" role="alert" :data-testid="`${prefix}-mybid-error`">{{ error }}</p>
+    <FitWatch offer />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import AskFirst from '@/components/guild/AskFirst.vue'
+import FitWatch from '@/components/guild/FitWatch.vue'
 import { useI18n } from '@/composables/useI18n'
 import { guildApi } from '@/services/api/guild'
 import { isConflict, refusalMessage } from '@/services/api/refusal'

@@ -65,7 +65,8 @@ def peer_row(name, record=(0, 0), idle_days=1.0, column=1.0, **kw):
     total, lost = record
     return types.SimpleNamespace(
         name=name, total_interactions=total, disputes_lost_with=lost,
-        last_interaction_at=(NOW - timedelta(days=idle_days)) if total else None,
+        # from the clock of now, not of the import: a whole suite runs long enough to move an idle age past the tolerance
+        last_interaction_at=(datetime.now(timezone.utc) - timedelta(days=idle_days)) if total else None,
         registered_at=NOW - timedelta(days=400), bayesian_discount=column, status="ACTIVE", **kw)
 
 
@@ -209,7 +210,6 @@ def test_red_the_trust_sync_posts_the_derived_value_never_the_column(monkeypatch
     assert set(sent) == {"amsterdam", "lisbon", "ASIA"}, sent
     assert sent["amsterdam"] == pytest.approx(beta(10, 0)), sent      # 11/12, not 1.0
     assert sent["lisbon"] == pytest.approx(0.5), sent                 # unmeasured, not 0.97
-    # (NOW is read at import; the value moves about 1e-5 a minute while a long suite runs)
     assert sent["ASIA"] == pytest.approx(idle(beta(30, 3), 40), abs=1e-3), sent
     assert all(0.1 <= v <= 1.0 for v in sent.values()), sent
 
@@ -220,7 +220,8 @@ def _settlement():
     return types.SimpleNamespace(
         id="set-sec20", status="PENDING_ADMIN_APPROVAL", origin_registry_url=ASIA_URL,
         defendant_did="did:theprotocol:defendant-sec20", requested_amount=Decimal("10"), dispute_id=20,
-        callback_url=None, error_message=None, slashed_amount=None, slashed_at=None, slash_tx_id=None)
+        callback_url=None, error_message=None, slashed_amount=None, slashed_at=None, slash_tx_id=None,
+        origin_takes_parts=False)
 
 
 @pytest.fixture

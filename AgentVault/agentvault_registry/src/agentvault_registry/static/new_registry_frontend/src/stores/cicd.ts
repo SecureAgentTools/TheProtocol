@@ -245,6 +245,7 @@ export const useCICDStore = defineStore('cicd', () => {
     release_notes?: string
     config_snapshot?: any
     is_stable?: boolean
+    artifacts?: Record<string, any>
   }) {
     setLoading('createVersion', true)
     try {

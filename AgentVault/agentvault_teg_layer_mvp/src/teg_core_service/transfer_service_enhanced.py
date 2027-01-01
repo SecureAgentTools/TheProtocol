@@ -80,6 +80,7 @@ class EnhancedTransferService(OriginalTransferService):
         transaction_type: Optional[str] = None,   # V0686 86-DS: the deposit's type; the base writes it with the row
         min_balance: Optional[Decimal] = None,    # V0689 89-HC: what the sender keeps; the base reads it under the row's lock
         transaction_id: Optional[str] = None,     # V0690 90-HL: the caller's own id; the base writes the row with the move
+        booked_for: Optional[str] = None,         # V0692 92-CN: the key whose record learns of the booking in its commit
     ) -> TEGTransaction:
         """
         Execute atomic token transfer with validation and event emission.
@@ -104,6 +105,7 @@ class EnhancedTransferService(OriginalTransferService):
             transaction_type=transaction_type,   # V0686 86-DS: forwarded for the same reason (treasury/receive passes it)
             min_balance=min_balance,   # V0689 89-HC: forwarded for the same reason (fx/move out of the reserve passes it)
             transaction_id=transaction_id,   # V0690 90-HL: forwarded for the same reason (the single route passes it)
+            booked_for=booked_for,   # V0692 92-CN: forwarded for the same reason (every keyed route passes it)
         )
         
         # Emit event if transfer was successful
@@ -139,7 +141,8 @@ class EnhancedTransferService(OriginalTransferService):
         db: Session,
         receiver_id: str,
         amount: Decimal,
-        attached_message: Optional[str] = None
+        attached_message: Optional[str] = None,
+        before_commit=None
     ) -> TEGTransaction:
         """Execute token issuance (minting) with event emission. `attached_message` stays on the ledger's row: no event
         carries it (V0687 87-EV)"""
@@ -148,7 +151,8 @@ class EnhancedTransferService(OriginalTransferService):
             db=db,
             receiver_id=receiver_id,
             amount=amount,
-            attached_message=attached_message
+            attached_message=attached_message,
+            before_commit=before_commit
         )
         
         # Emit event if issuance was successful

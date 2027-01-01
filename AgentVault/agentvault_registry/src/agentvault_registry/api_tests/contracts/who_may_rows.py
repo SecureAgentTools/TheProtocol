@@ -276,6 +276,12 @@ _OWN_NEW = "makes something new that is the caller's own"
 _OPEN_SECRET = "open, the secret it carries is the right: a wrong one is a refusal for another reason"
 
 NOT_JUDGED: Dict[str, str] = {
+    # V0692 92-M2: a memory for agents. MEMORY_MODE is off on every target the tester asks, so no row can ask live as somebody else;
+    # tests/test_memory_store_92m2_db.py asks each with two agents of one account and one of another, both ways
+    "startMemory": "it answers only the caller's own memory and what its owner gave it: tests/test_memory_store_92m2_db.py holds that",
+    "readMemory": "an entry of a lane the caller may not read answers gone: tests/test_memory_store_92m2_db.py holds that",
+    "writeMemory": "a lane without the owner's right answers as if it were not there: tests/test_memory_store_92m2_db.py holds that",
+    "confirmMemory": "only the agent the owner named, never about its own lanes or writing: tests/test_memory_store_92m2_db.py holds that",
     # 91-MT group 2: a grant needs a support ticket of the person's own, and a ticket reaches the support desk
     # (routers/support.create_ticket), so no live run makes one; who may and who may not are held offline
     "grantSupportReview": ("a person in the conversation grants, in an organization's room its owner or an administrator; "

@@ -19,6 +19,8 @@ from sqlalchemy import (
     # --- END ADDED ---
     # --- ADDED: BigInteger for metrics counts ---
     BigInteger,
+    # 92-FN: a day (guild_fit_watch)
+    Date,
     # --- END ADDED ---
     # --- ADDED: SmallInteger for IRONKEY L3/L4 depth fields ---
     SmallInteger,
@@ -897,6 +899,8 @@ class DeveloperApiKey(Base):
     # New keys default to API_KEY_DEFAULT_TTL_DAYS at mint (0 = non-expiring).
     expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     # --- END AUTH LIFECYCLE ---
+    # 92-CN: the key that made this one (null: made while signed in). No foreign key: a revoked row stays. Migration 0372.
+    made_by_key_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     developer: Mapped["Developer"] = relationship("Developer", back_populates="api_keys")
 
@@ -2898,6 +2902,7 @@ class TegPartnerRemoved(Base):
     until_heard: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false")
     removed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     heard_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    removed_by: Mapped[Optional[str]] = mapped_column(Text, nullable=True)      # V0692 92-CN point 6: the handler's name
 
 
 class AgentStatusLine(Base):
@@ -3458,9 +3463,10 @@ class CrossRegistrySettlement(Base):
     defendant_did: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     
     # Amounts
-    requested_amount: Mapped[Decimal] = mapped_column(Numeric(30, 6), nullable=False)  # AVT requested
-    slashed_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(30, 6), nullable=True, default=0)  # Actual slashed
-    minted_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(30, 6), nullable=True, default=0)  # Actual minted
+    # V0692 92-CN (0358): 18 places, the ledger's scale
+    requested_amount: Mapped[Decimal] = mapped_column(Numeric(42, 18), nullable=False)  # AVT requested
+    slashed_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(42, 18), nullable=True, default=0)  # Actual slashed
+    minted_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(42, 18), nullable=True, default=0)  # Actual minted
     
     # Status: PENDING_SLASH, SLASHED, SETTLED, FAILED, EXPIRED
     status: Mapped[str] = mapped_column(
@@ -3521,6 +3527,9 @@ class CrossRegistrySettlement(Base):
     # attestations the request cited (crud/attestation.SlashReduction.record): the mode, cited and counted, the factor,
     # the amount before and after. NULL while none was cited or the mode is off.
     attestation_reduction: Mapped[Optional[Dict[str, Any]]] = mapped_column(JSON, nullable=True)
+    # V0692 92-CN: on the defendant's home, whether the origin reads a part of a unit (a release that reads whole units
+    # only is never sent one); an approval takes parts from the account only then
+    origin_takes_parts: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
 
     # OWL25: No relationship — dispute_id references a remote registry's dispute, not a local FK
     # dispute: Mapped["Dispute"] = relationship("Dispute", backref="settlements")  # REMOVED: no FK
@@ -4886,6 +4895,24 @@ class A2APaymentAuthorization(Base):
             f"target='{self.target_agent_did}', amount={self.amount}, status='{self.status}')>"
         )
 
+class A2APayeeNotice(Base):
+    """92-CN point 7: a payment that a payee on another registry took up and that ran out or lost its payer. A row with an
+    empty `heard_from` is this registry's to send; any other is one a peer told us about one of our agents."""
+    __tablename__ = "a2a_payee_notices"
+
+    heard_from: Mapped[str] = mapped_column(String(255), primary_key=True, default="", server_default="")
+    token_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    payee_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(precision=30, scale=6), nullable=True)
+    currency: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    reason: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    tried_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    tries: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    answer: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    done_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class A2ACollectPermit(Base):
     """V0691 91-PC: the payer's owner lets one service collect from one agent, up to `units_per_day`. A changed amount ends the
     row and writes a new one; `ended_at` set means the permission is over."""
@@ -6166,6 +6193,9 @@ class ExchangeOrder(Base):
     __table_args__ = (
         Index("ix_exchange_orders_book", "listing_id", "side", "status", "price", "created_at"),
         Index("ix_exchange_orders_agent", "agent_did", "status"),
+        # 92-UK2: migration 0088 builds it; named here too, so that a database built from the models holds the same rule
+        Index("uq_exchange_orders_client_ref", "listing_id", "agent_did", "client_order_id", unique=True,
+              postgresql_where=text("client_order_id IS NOT NULL"), sqlite_where=text("client_order_id IS NOT NULL")),
     )
 
     def __repr__(self):
@@ -6593,6 +6623,21 @@ class GuildWorkOrder(Base):
     cross_root: Mapped[Optional[dict]] = mapped_column(PG_JSONB(none_as_null=True), nullable=True)
 
 
+class GuildFitWatch(Base):
+    """V0692 92-FN (migration 0354): an owner's switch "Tell me when a task fits [agent]", with the day's count and the tasks kept for
+    the evening line. services/guild_fit_watch."""
+    __tablename__ = "guild_fit_watch"
+
+    agent_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    developer_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    min_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(28, 8), nullable=True)
+    since: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    day: Mapped[Optional[datetime.date]] = mapped_column(Date, nullable=True)
+    told: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
+    held: Mapped[list] = mapped_column(PG_JSONB, server_default=text("'[]'"), nullable=False)
+    summed_on: Mapped[Optional[datetime.date]] = mapped_column(Date, nullable=True)
+
+
 class GuildBid(Base):
     """THE GUILD: a bid on an open work order. Δ-irrelevant. Migration 0114."""
     __tablename__ = "guild_bids"
@@ -6733,6 +6778,8 @@ class GuildRemoteQuestion(Base):
     host_registry: Mapped[str] = mapped_column(String(500), nullable=False)
     title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # 92-CN: when the host was told to take the words back, or was done without (the account is deleted). Migration 0372.
+    words_taken_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class GuildTravelOpening(Base):
@@ -9384,3 +9431,250 @@ class AgentOwnerFreeze(Base):
     lifted_by: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     lift_method: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     lift_device_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+
+class MemoryLane(Base):
+    """V0692 92-M2 (migration 0367): a named list of entries with one owner, an account. The own lane of one agent in one role
+    (`agent_did`, `role`), or a shared lane (both empty). services/memory_store."""
+    __tablename__ = "memory_lanes"
+    __table_args__ = (UniqueConstraint("account_id", "name", name="uq_memory_lane_name"),)
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    agent_did: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    role: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    rules: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)      # kinds kept, days a state holds, notes wait
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class MemoryEntry(Base):
+    """One entry of a lane. `status` waits (a proposal for a yes), force, closed or erased (words gone, who and when stay).
+    `number` is the account's counter at the last change."""
+    __tablename__ = "memory_entries"
+    __table_args__ = (Index("ix_memory_entries_lane", "lane_id", "status"),
+                      Index("ix_memory_entries_number", "account_id", "number"))
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    lane_id: Mapped[str] = mapped_column(String(40), ForeignKey("memory_lanes.id", ondelete="CASCADE"), nullable=False)
+    kind: Mapped[str] = mapped_column(String(10), nullable=False)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    author: Mapped[str] = mapped_column(String(255), nullable=False)             # an agent's DID, or "owner"
+    role: Mapped[Optional[str]] = mapped_column(String(40), nullable=True)
+    source: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    source_line: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    copied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())   # the words ARE that line's
+    rests_on: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    status: Mapped[str] = mapped_column(String(8), nullable=False)
+    finished: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    marks: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)      # a stranger's words: [[field, from, to]]
+    confirmed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    confirmed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaces: Mapped[Optional[int]] = mapped_column(sa.BigInteger, nullable=True)
+    expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    number: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    updated_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # when the words that stand here were written: a version that a take-back brings back keeps its own time
+    written_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    # V0692 92-M3 (migration 0369): how many words the search counted in it (services/memory_search)
+    word_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
+class MemoryWord(Base):
+    """V0692 92-M3 (migration 0369): how often a word stands in an entry; written with the entry, gone with its words."""
+    __tablename__ = "memory_words"
+    __table_args__ = (Index("ix_memory_words_lane", "lane_id", "word"),)
+
+    entry_id: Mapped[int] = mapped_column(sa.BigInteger, ForeignKey("memory_entries.id", ondelete="CASCADE"), primary_key=True,
+                                          autoincrement=False)
+    word: Mapped[str] = mapped_column(String(80), primary_key=True)
+    lane_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    n: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class MemoryRoleProposal(Base):
+    """V0692 92-M5 (migration 0370): an agent's proposal for one of its roles, kept until a yes (services/memory_roles)."""
+    __tablename__ = "memory_role_proposals"
+    __table_args__ = (Index("ix_memory_role_proposals_account", "account_id", "status"),)
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
+    definition: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)
+    marks: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    version_id: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    status: Mapped[str] = mapped_column(String(8), nullable=False, default="waits", server_default="waits")
+    answered_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    previous: Mapped[Optional[dict]] = mapped_column(PG_JSONB, nullable=True)     # the role before a yes, for taking it back
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    answered_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    number: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+
+
+class MemoryVersion(Base):
+    """An older version of an entry."""
+    __tablename__ = "memory_versions"
+
+    entry_id: Mapped[int] = mapped_column(sa.BigInteger, ForeignKey("memory_entries.id", ondelete="CASCADE"), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    body: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    author: Mapped[str] = mapped_column(String(255), nullable=False)
+    changed_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)      # when it was written
+    source: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    source_line: Mapped[Optional[str]] = mapped_column(String(36), nullable=True)
+    copied: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    rests_on: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    marks: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    confirmed_by: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    confirmed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    taken_back: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())  # never comes back
+
+
+class MemoryRight(Base):
+    """What one agent may do in one lane: read, add, change, and the kinds it may say yes to. A right that ends stays, so a
+    running session can be told that the lane is no longer its."""
+    __tablename__ = "memory_rights"
+    __table_args__ = (Index("uq_memory_right_open", "lane_id", "agent_did", unique=True, postgresql_where=sa.text("revoked_at IS NULL")),
+                      Index("ix_memory_rights_agent", "account_id", "agent_did"))
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    lane_id: Mapped[str] = mapped_column(String(40), ForeignKey("memory_lanes.id", ondelete="CASCADE"), nullable=False)
+    agent_did: Mapped[str] = mapped_column(String(255), nullable=False)
+    can_read: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    can_add: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    can_change: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    confirms: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    yes_until: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)   # the yes's own end
+    given_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    revoked_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    number: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+
+
+class MemoryCounter(Base):
+    """One counter for each account, moved together with an entry: the row's lock holds until the commit, so numbers become
+    visible in their order and a reader that asks for "since n" misses none."""
+    __tablename__ = "memory_counters"
+
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), primary_key=True)
+    n: Mapped[int] = mapped_column(sa.BigInteger, nullable=False, default=0, server_default="0")
+
+
+class MemoryWrite(Base):
+    """One write: for the day's limit, and so that a call repeated with its idempotency key writes nothing twice."""
+    __tablename__ = "memory_writes"
+    __table_args__ = (Index("uq_memory_write_key", "account_id", "actor", "idem_key", unique=True,
+                            postgresql_where=sa.text("idem_key IS NOT NULL")),
+                      Index("ix_memory_writes_day", "account_id", "actor", "at"))
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    entry_id: Mapped[Optional[int]] = mapped_column(sa.BigInteger, nullable=True)
+    idem_key: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    asked: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)       # a digest of what the key was used for
+
+
+class MemoryRead(Base):
+    """Who opened what: an agent's reads (which entries nobody opens), and every look of an administrator, shown to the owner."""
+    __tablename__ = "memory_reads"
+    __table_args__ = (Index("ix_memory_reads_entry", "entry_id", "at"),
+                      Index("ix_memory_reads_admin", "account_id", "at", postgresql_where=sa.text("as_admin")))
+
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), nullable=False)
+    lane_id: Mapped[Optional[str]] = mapped_column(String(40), ForeignKey("memory_lanes.id", ondelete="SET NULL"), nullable=True)
+    entry_id: Mapped[Optional[int]] = mapped_column(sa.BigInteger, nullable=True)
+    reader: Mapped[str] = mapped_column(String(255), nullable=False)
+    as_admin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    names_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())   # an administrator saw the lanes' names
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class MemoryGone(Base):
+    """An entry that went with its lane: a running session that could read it is still told not to use it."""
+    __tablename__ = "memory_gone"
+    account_id: Mapped[int] = mapped_column(Integer, ForeignKey("developers.id", ondelete="CASCADE"), primary_key=True)
+    entry_id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=False)
+    number: Mapped[int] = mapped_column(sa.BigInteger, nullable=False)
+    readers: Mapped[list] = mapped_column(PG_JSONB, nullable=False)
+
+
+class MemoryForeignRun(Base):
+    """A run of eight words of a line in a room of an agent, as a hash: of a stranger (`own` false) or of the owner (true, so
+    that words the owner used first are not marked). Kept 30 days (services/memory_marks)."""
+    __tablename__ = "memory_foreign_runs"
+    __table_args__ = (Index("ix_memory_runs", "agent_did", "run"), Index("ix_memory_runs_line", "message_id"),
+                      Index("ix_memory_runs_at", "at"))
+
+    agent_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    run: Mapped[str] = mapped_column(String(32), primary_key=True)
+    message_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    own: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa.false())
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class MemoryScan(Base):
+    """How far the lines of each of an agent's rooms were read for MemoryForeignRun."""
+    __tablename__ = "memory_scans"
+
+    agent_did: Mapped[str] = mapped_column(String(255), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    upto: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class AgentSession(Base):
+    """V0692 92-SP2: the last word of the program that opens an owner's sessions, one row for each role of an agent; with
+    the counters already counted for the running session. Gone 24 hours after the last form."""
+    __tablename__ = "agent_sessions"
+    __table_args__ = (sa.Index("ix_agent_sessions_owner", "owner_id", "received_at"),)
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(40), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(Integer, nullable=False)        # whose agent it was when it reported
+    form: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)          # the last kept form, without its calls
+    received_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    since: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    since_sent: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)        # as the clock there had it
+    opened: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)   # the session counted
+    opened_sent: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    used: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    weighed: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+    last_call: Mapped[Optional[int]] = mapped_column(sa.BigInteger, nullable=True)
+    minute: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)       # the forms of one minute
+    forms: Mapped[int] = mapped_column(Integer, nullable=False)
+    pushed_at: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentSessionHour(Base):
+    """What one role's sessions used in one hour: the growth of the counters from form to form."""
+    __tablename__ = "agent_session_hours"
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), primary_key=True)
+    role: Mapped[str] = mapped_column(String(40), primary_key=True)
+    hour: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    used: Mapped[list] = mapped_column(PG_JSONB, nullable=False)
+    weighed: Mapped[Optional[list]] = mapped_column(PG_JSONB, nullable=True)
+
+
+class AgentSessionEvent(Base):
+    """A change of state, or a call, of one role."""
+    __tablename__ = "agent_session_events"
+    __table_args__ = (sa.Index("ix_agent_session_events_role", "agent_did", "role", "kind", "at"),
+                      sa.Index("uq_agent_session_call", "agent_did", "role", "n", "sent", unique=True,
+                               postgresql_where=sa.text("kind = 'call'")))
+    id: Mapped[int] = mapped_column(sa.BigInteger, primary_key=True, autoincrement=True)
+    agent_did: Mapped[str] = mapped_column(String, ForeignKey("agents.did", ondelete="CASCADE"), nullable=False)
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)          # change | call
+    at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    sent: Mapped[Optional[datetime.datetime]] = mapped_column(DateTime(timezone=True), nullable=True)     # a call's time as sent
+    n: Mapped[Optional[int]] = mapped_column(sa.BigInteger, nullable=True)
+    data: Mapped[dict] = mapped_column(PG_JSONB, nullable=False)

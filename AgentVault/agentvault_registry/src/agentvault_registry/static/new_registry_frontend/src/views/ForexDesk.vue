@@ -193,6 +193,7 @@ function recentParty(tx: TEGTransaction): string {
   if (other.kind === 'id') return shortDid(other.id)
   if (other.kind === 'elsewhere') return t('statement.fromElsewhere')
   if (other.kind === 'returned') return t('statement.cameBack')
+  if (other.kind === 'exchange') return t('arrival.throughExchange')
   return other.kind === 'system' ? 'system' : ''      // a row that moved nothing has no other side
 }
 

@@ -59,6 +59,14 @@ async def refusal(db: AsyncSession, order: Dict[str, Any], *, worker_did: Option
     return SENTENCE if rel.answer == "same_developer" else None
 
 
+def between(poster_did: str, poster_developer: Any, worker_did: str, worker_developer: Any) -> Optional[str]:
+    """92-FN: the same decision for one worker from facts already read (a list of open tasks asks a page of orders in one statement)."""
+    from . import related_party as rp
+    rel = rp.relate(rp.Side(did=poster_did, known=True, developer_id=poster_developer),
+                    rp.Side(did=worker_did, known=worker_developer is not None, developer_id=worker_developer))
+    return SENTENCE if rel.answer == "same_developer" else None
+
+
 async def gate(db: AsyncSession, order: Dict[str, Any], *, worker_did: Optional[str], payee_did: Optional[str] = None,
                org_id: Optional[str] = None, stage: str) -> None:
     """Deny-only, before any collateral or escrow. `stage`: bid or award. Raises 403 under enforce; logs under shadow."""

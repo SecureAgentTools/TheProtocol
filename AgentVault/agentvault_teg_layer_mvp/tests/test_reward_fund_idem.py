@@ -167,12 +167,10 @@ def test_midwaterfall_partial_cached_not_pending():
         target = "did:test:midwaterfall"
         seed(db, 30, 1000, target)                 # leg1=30 (drains fee_collector), leg2 would cover 70
         key = "idem-mid"
-        raised = None
-        try:
-            _run(target, 100, key, db)
-        except TEGException as e:
-            raised = e
-        assert raised is not None, "first call should surface the injected error"
+        first = _run(target, 100, key, db)
+        # 92-CN: what is booked is answered as booked, also by the call in which the later step failed
+        assert isinstance(first, JSONResponse) and first.status_code == 400, f"expected the booked part, got {first}"
+        assert Decimal(json.loads(first.body)["funded_amount"]) == Decimal("30"), first.body
         # leg 1's money DID move; leg 2 did not
         assert bal(db, target) == Decimal("30"), f"leg1 should have moved 30, target={bal(db, target)}"
         # THE FIX: record is 'completed' (cached partial), NOT 'pending' (the 24h-409 bug)

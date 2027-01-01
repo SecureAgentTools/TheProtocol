@@ -16,6 +16,7 @@ from sqlalchemy import event, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..database.models import TEGTransaction, TransactionStatus
+from .error_handling import ErrorCode, TEGException
 from .move_replay import _as_stored, same_move
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,16 @@ PRIMARY_KEY = "teg_transactions_pkey"
 
 class Taken(Exception):
     """The single route's row met another row under its id: rolled back, and the row that is there answers."""
+
+
+class NotKnown(TEGException):
+    """V0692 92-CN point 13: the COMMIT of a move was sent and neither its answer nor its row can be read. Never a 4xx (a
+    caller reads one as "nothing moved"), and nothing is written down as failed."""
+
+    def __init__(self, transaction_id: str = None):
+        super().__init__(status_code=503, error_code=ErrorCode.SYS_DATABASE_ERROR,
+                         message="whether this move was made is not known; look it up before it is made again",
+                         metadata={"transaction_id": transaction_id} if transaction_id else {})
 
 
 class Refused(ValueError):
@@ -153,6 +164,11 @@ def watch_commit(db) -> list:
     sent.clear()
     event.listen(db.connection(), "commit", lambda connection: sent.append(True))
     return sent
+
+
+def unwatch(db) -> None:
+    """A move starts: an earlier one's COMMIT in this session says nothing about it."""
+    db.info.pop(_SENT, None)
 
 
 def commit_sent(db) -> bool:

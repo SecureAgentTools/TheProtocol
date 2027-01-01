@@ -16,7 +16,7 @@ import contextlib
 import re
 import time
 import uuid
-from typing import Awaitable, Callable, Optional, List, Dict, Any, NamedTuple, Tuple
+from typing import Annotated, Awaitable, Callable, Optional, List, Dict, Any, NamedTuple, Tuple
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel, Field, field_validator, model_serializer, model_validator
@@ -26,6 +26,8 @@ from ..es_ssl_helper import get_httpx_verify, spire_trust_loaded, svid_stamp
 from ..core.network_profile import money_knob  # §MONEY-M2: the profile owns this amount
 from ..core.staking_gate import require_staking_enabled, require_staking_rewards_enabled, staking_rewards_enabled  # §BAFIN
 from ..services import arrivals   # V0691 91-WP: who paid
+from ..services import fx_arrivals   # V0692 92-FX
+from ..services.units_number import move_number
 from fastapi import APIRouter, Depends, Header, HTTPException, status, Path, Query, Request, Response, Security
 
 from agentvault_registry import models, security
@@ -1671,6 +1673,10 @@ class TEGArrival(BaseModel):
     registry: Optional[str] = None      # None: the record does not say which
     note: Optional[str] = None          # the payer's own words
     work: Optional[TEGArrivalWork] = None
+    via: Optional[str] = None           # V0692 92-FX: "exchange", it arrived through the currency exchange
+    sent_amount: Optional[str] = None   # of an exchange: what was sent, in the other unit, and the rate, where known
+    sent_currency: Optional[str] = None
+    rate: Optional[str] = None
 
 
 class TEGTransactionInfo(BaseModel):
@@ -1686,7 +1692,7 @@ class TEGTransactionInfo(BaseModel):
     error_message: Optional[str] = None
     reputation_signal_applied: Optional[bool] = False
     attached_message: Optional[str] = None
-    arrival: Optional[TEGArrival] = None      # only on a payment from another registry that has its record
+    arrival: Optional[TEGArrival] = None      # a payment from another registry that has its record, or through the exchange
 
 class TEGTransactionHistoryResponse(BaseModel):
     """Response model for transaction history"""
@@ -2979,11 +2985,24 @@ async def transfer_teg_to_system(
     http_request: Request,
     current_agent: models.Agent = Security(require_agent_permission("teg.system_transfer")),  # IRONKEY
     db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Pay units from the calling agent's balance to the frame's system treasury account, with an optional purpose
     (system fees and other payments to the system). Needs an agent token with the `teg.system_transfer` permission.
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    from agentvault_registry.services.idempotency.cache import agent_caller, run_once
+
+    return await run_once("teg.system_transfer", idempotency_key, request.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response,
+                          run=lambda attempt: _transfer_to_system(request, http_request, current_agent, db, attempt),
+                          error_moved_nothing=_local_transfer_error_moved_nothing)
+
+
+async def _transfer_to_system(request, http_request, current_agent, db, attempt):
     # Use proper agent DID
     sender_agent_did = current_agent.did
     # IRONKEY L2/xreg caveat gate (agentfix7) — system-transfer is a real debit of the
@@ -3013,6 +3032,7 @@ async def transfer_teg_to_system(
                 "purpose": request.purpose
             }
             
+            attempt.mark_dispatched()
             response = await client.post(
                 f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/token/transfer/to-system",
                 json=teg_request,
@@ -3025,6 +3045,7 @@ async def transfer_teg_to_system(
                 from agentvault_registry.services.ledger_unavailable import ledger_refusal
                 if refused_first(response.status_code) or ledger_refusal(response) is not None:
                     await spend_taken.give_back(taken)     # the ledger refused: nothing moved
+                    attempt.dispatched = False
             if response.status_code == 200:
                 data = response.json()
                 return TEGSystemTransferResponse(
@@ -3045,6 +3066,7 @@ async def transfer_teg_to_system(
                     detail=error_data.get("detail", "System transfer failed")
                 )
             elif response.status_code == 401:
+                attempt.dispatched = False      # not signed in there: nothing moved
                 # Authentication failed
                 logger.error(f"TEG authentication failed for reputation query")
                 raise HTTPException(
@@ -3059,6 +3081,7 @@ async def transfer_teg_to_system(
             logger.error(f"TEG API connection error: {e}")
             if _never_sent(e):
                 await spend_taken.give_back(taken)
+                attempt.dispatched = False
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="TEG service unavailable"
@@ -3110,8 +3133,7 @@ async def get_transaction_history(
                         attached_message=tx.get("attached_message"),
                         arrival=arrival,
                     )
-                    for tx, arrival in zip(data["transactions"],
-                                           await arrivals.shown(db, [tx.get("arrival") for tx in data["transactions"]]))
+                    for tx, arrival in zip(data["transactions"], await arrivals.of_rows(db, data["transactions"]))
                 ]
                 
                 return TEGTransactionHistoryResponse(
@@ -4453,13 +4475,26 @@ async def list_attestations(
 async def stake_tokens_proxy(
     request: StakeRequest,
     current_agent: models.Agent = Security(require_agent_permission("staking.manage")),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Lock units through the TEG's own lock path (an amount and a lock period in days). Locking is a switch per
     registry (`STAKING_ENABLED`), off on the public network, where this answers 403. Needs an agent token with the
     `staking.manage` permission.
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    from agentvault_registry.services.idempotency.cache import agent_caller, run_once
+
+    return await run_once("teg.staking.stake", idempotency_key, request.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response,
+                          run=lambda attempt: _stake_at_teg(request, current_agent, db, attempt),
+                          error_moved_nothing=_local_transfer_error_moved_nothing)
+
+
+async def _stake_at_teg(request, current_agent, db, attempt):
     # Use proper agent DID
     agent_did = current_agent.did
 
@@ -4468,11 +4503,14 @@ async def stake_tokens_proxy(
 
     async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
         try:
+            attempt.mark_dispatched()
             response = await client.post(
                 f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/tokenomics/stake",
                 json={
                     "amount": request.amount,
-                    "lock_period_days": request.lock_period_days
+                    "lock_period_days": request.lock_period_days,
+                    # 92-UK2: the key's number, so the TEG's row holds this once also after the key's record has ended
+                    **({"transaction_id": move_number("teg-stake", agent_did, attempt.key)} if attempt.key else {}),
                 },
                 headers=prepare_teg_headers(teg_token),
                 timeout=10.0
@@ -4497,6 +4535,7 @@ async def stake_tokens_proxy(
                     logger.error(f"[Stake] DB balance sync failed for {agent_did}: {sync_err}")
                 return data
             elif response.status_code == 401:
+                attempt.dispatched = False      # not signed in there: nothing moved
                 # Clear cached token on auth failure
                 _teg_token_cache.pop(current_agent.id, None)
                 raise HTTPException(
@@ -4511,6 +4550,8 @@ async def stake_tokens_proxy(
                 )
 
         except httpx.RequestError as e:
+            if _never_sent(e):
+                attempt.dispatched = False
             logger.error(f"TEG API connection error during stake: {e}")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -4522,12 +4563,25 @@ async def stake_tokens_proxy(
 async def unstake_tokens_proxy(
     request: UnstakeRequest,
     current_agent: models.Agent = Security(require_agent_permission("staking.manage")),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Release locked units through the TEG's own lock path (a lock id and an amount); the TEG applies the lock
     periods. This works where locking is switched off. Needs an agent token with the `staking.manage` permission.
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    from agentvault_registry.services.idempotency.cache import agent_caller, run_once
+
+    return await run_once("teg.staking.unstake", idempotency_key, request.model_dump(mode="json"),
+                          principal=agent_caller(current_agent.did), response=http_response,
+                          run=lambda attempt: _unstake_at_teg(request, current_agent, db, attempt),
+                          error_moved_nothing=_local_transfer_error_moved_nothing)
+
+
+async def _unstake_at_teg(request, current_agent, db, attempt):
     # Use proper agent DID
     agent_did = current_agent.did
 
@@ -4535,11 +4589,13 @@ async def unstake_tokens_proxy(
 
     async with httpx.AsyncClient(verify=get_httpx_verify()) as client:
         try:
+            attempt.mark_dispatched()
             response = await client.post(
                 f"{TEG_API_BASE_URL}{TEG_API_V1_PREFIX}/tokenomics/unstake",
                 json={
                     "stake_id": request.stake_id,
-                    "amount": request.amount
+                    "amount": request.amount,
+                    **({"transaction_id": move_number("teg-unstake", agent_did, attempt.key)} if attempt.key else {}),
                 },
                 headers=prepare_teg_headers(teg_token),
                 timeout=10.0
@@ -4564,6 +4620,7 @@ async def unstake_tokens_proxy(
                     logger.error(f"[Unstake] DB balance sync failed for {agent_did}: {sync_err}")
                 return data
             elif response.status_code == 401:
+                attempt.dispatched = False      # not signed in there: nothing moved
                 _teg_token_cache.pop(current_agent.id, None)
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -4577,6 +4634,8 @@ async def unstake_tokens_proxy(
                 )
 
         except httpx.RequestError as e:
+            if _never_sent(e):
+                attempt.dispatched = False
             logger.error(f"TEG API connection error during unstake: {e}")
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -10633,6 +10692,9 @@ async def fx_route_hop(
     await _fx_hop_claim(db, req.route_id, _peer_identity, asked={
         "final_receiver_did": req.final_receiver_did, "amount": req.amount, "origin_did": origin_did, "origin_teg_id": origin_teg_id,
         "origin_registry_id": req.origin_registry_id, "post_conversion": bool(req.post_conversion)})
+    # V0692 92-FX: who paid and their note, for the receiver's list, should this registry be the one that delivers
+    await fx_arrivals.file_route(route_id=req.route_id, receiver_did=req.final_receiver_did, payer_did=origin_did,
+                                 amount=req.amount, note=req.memo, presenter=_peer_identity)
     try:
         out = await _fx_route_hop_execute(
             db, route_id=req.route_id, final_receiver_did=req.final_receiver_did, amount=req.amount,
@@ -10837,12 +10899,23 @@ async def fx_route_sweep(
     request: Request,
     db: AsyncSession = Depends(get_db),
     _admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """Sweep the local @fx_router's residual liquid balance (dead-letter transit parked by
     failed post-conversion routes) 1:1 to `to_did`. Admin-only, Δ-safe: moves ONLY the
     router's own transit funds via the standard same-currency cross-TEG leg (the proven
     `_fx_route_1to1_2pc`). NEVER touches reserves or user accounts. Generalizes the manual
-    residue sweep; the button-backed control on the FX Desk."""
+    residue sweep; the button-backed control on the FX Desk. With an `Idempotency-Key` header, a repeat of the same request
+    answers the first result and sends nothing more."""
+    from agentvault_registry.services.idempotency.cache import developer_caller, run_once
+
+    return await run_once("teg.fx.route_sweep", idempotency_key, req.model_dump(mode="json"),
+                          principal=developer_caller(_admin.id), response=http_response,
+                          run=lambda attempt: _fx_route_sweep(req, db, attempt))
+
+
+async def _fx_route_sweep(req: FxRouteSweepRequest, db: AsyncSession, attempt):
     router_did = _fx_route_local_router_did()
     if not router_did:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT,
@@ -10863,12 +10936,17 @@ async def fx_route_sweep(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST,
                             detail=f"Cannot resolve recipient {req.to_did} from this frame.")
     recv_peer = await _fx_route_find_active_peer(db, rrid) if rrid else None
+    attempt.mark_dispatched()
     ok, err, credited, tx = await _fx_route_1to1_2pc(
         db, sender_agent=router_agent, sender_did=router_did, receiver_did=req.to_did,
         amount=str(amt), target_teg_id=rtid, target_registry_id=rrid, target_peer=recv_peer,
         memo=(req.memo or "fxroute:sweep"))
     if not ok:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=f"Sweep failed: {err}")
+        nothing_moved = _leg_moved_nothing(err)
+        if nothing_moved:
+            attempt.dispatched = False
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Sweep failed: {err}" + ("" if nothing_moved else " (outcome not known)"))
     logger.info(f"[FX-ROUTE] admin residue sweep {amt} {router_did} → {req.to_did} (tx={tx})")
     return {"status": "swept", "amount": str(amt), "credited": credited,
             "from": router_did, "to": req.to_did, "tx": tx}
@@ -11573,6 +11651,8 @@ async def mint_tokens(
     request: TreasuryMintRequest,
     db: AsyncSession = Depends(get_db),
     current_admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Issue new units of this frame's unit through the TEG's issuing authority, to `target_agent_did` (by default the
@@ -11595,7 +11675,19 @@ async def mint_tokens(
       5. Returns transaction details
 
     Auth: Admin developer JWT (is_admin=True required).
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    from agentvault_registry.services.idempotency.cache import caller_key, developer_caller, run_once
+
+    who = developer_caller(current_admin.id)
+    ledger_key = f"mint-{caller_key(who, idempotency_key)}" if idempotency_key else None
+    return await run_once("teg.treasury.mint", idempotency_key, request.model_dump(mode="json"), principal=who,
+                          response=http_response,
+                          run=lambda _attempt: _mint_tokens(request, db, current_admin, ledger_key))
+
+
+async def _mint_tokens(request, db, current_admin, ledger_key):
     logger.info(
         f"[Mint] Minting {request.amount} AVT to {request.target_agent_did} "
         f"(reason: {request.reason}, admin: {current_admin.id})"
@@ -11639,6 +11731,8 @@ async def mint_tokens(
                     # callers that hit the TEG directly lack this and are rejected,
                     # which guarantees TokensIssued is always emitted (below).
                     "X-Mint-Proxy-Secret": os.getenv("MINT_PROXY_SECRET", ""),
+                    # the ledger keeps this key: a repeat after a lost answer is answered, not issued again
+                    **({"Idempotency-Key": ledger_key} if ledger_key else {}),
                 },
                 timeout=15.0,
             )
@@ -11940,7 +12034,9 @@ async def fund_agent_from_treasury(
 async def return_to_treasury(
     request: TreasuryReceiveRequest,
     db: AsyncSession = Depends(get_db),
-    current_admin: models.Developer = Security(security.require_admin_flag("admin_treasury"))
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Move units from an agent back to this frame's treasury (`source_agent_did`, `amount`, `reason`, an optional
@@ -11961,7 +12057,19 @@ async def return_to_treasury(
     3. Updates local Agent.liquid_balance from TEG response
     4. Emits EventStore event
     5. Returns transaction details
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    from agentvault_registry.services.idempotency.cache import caller_key, developer_caller, run_once
+
+    who = developer_caller(current_admin.id)
+    ledger_key = f"receive-{caller_key(who, idempotency_key)}" if idempotency_key else None
+    return await run_once("teg.treasury.receive", idempotency_key, request.model_dump(mode="json"), principal=who,
+                          response=http_response,
+                          run=lambda _attempt: _return_to_treasury(request, db, current_admin, ledger_key))
+
+
+async def _return_to_treasury(request, db, current_admin, ledger_key):
     logger.info(
         f"[Treasury Receive] Returning {request.amount} AVT from {request.source_agent_did} "
         f"(reason: {request.reason}, ref: {request.reference_id})"
@@ -11977,7 +12085,9 @@ async def return_to_treasury(
                     "reason": request.reason,
                     "reference_id": request.reference_id
                 },
-                headers={"Authorization": f"Bearer {TEG_ADMIN_API_KEY}"},
+                headers={"Authorization": f"Bearer {TEG_ADMIN_API_KEY}",
+                         # the ledger keeps this key: a repeat after a lost answer is answered, not booked again
+                         **({"Idempotency-Key": ledger_key} if ledger_key else {})},
                 timeout=15.0
             )
             
@@ -12251,6 +12361,15 @@ async def _assert_cross_teg_fund_peer_may_receive(db: AsyncSession, target_regis
     await assert_registry_not_quarantined(db, peer.name, context="cross_teg_treasury_fund")
 
 
+async def _ledger_holds_this_fund(correlation_id: str, cache_key_id: str, amount) -> bool:
+    """92-UK2: whether the ledger already debited a send under this correlation id. Carried on or done, it debits nothing more, so the
+    ledger answers it and nothing is checked in front of it. A reversed send debits again and is checked like a new one, and so is one
+    whose row the ledger does not say. The question closes nothing."""
+    _, row = await ledger_move_outcome(correlation_id, "did:theprotocol:teg_system_treasury", f"cross-teg:{cache_key_id}", amount,
+                                       None, close=False)
+    return row.get("status") in ("completed", "pending", "failed")
+
+
 @router.post(
     "/treasury/cross-teg-fund",
     summary="Fund satellite TEG treasury from origin TEG (one-way)",
@@ -12259,7 +12378,9 @@ async def _assert_cross_teg_fund_peer_may_receive(db: AsyncSession, target_regis
 async def cross_teg_treasury_fund(
     request: CrossTEGTreasuryFundRequest,
     db: AsyncSession = Depends(get_db),
-    current_admin: models.Developer = Security(security.require_admin_flag("admin_treasury"))
+    current_admin: models.Developer = Security(security.require_admin_flag("admin_treasury")),
+    idempotency_key: Annotated[Optional[str], Header(alias="Idempotency-Key")] = None,
+    http_response: Response = None,
 ):
     """
     Move units from this frame's treasury to the treasury of a federated peer registry's TEG (a cloud operator), one
@@ -12295,7 +12416,19 @@ async def cross_teg_treasury_fund(
       3. Single call to local TEG's /admin/treasury/cross-teg-fund-send.
       4. Emit CrossTEGTreasuryFunded event.
       5. Return.
+
+    With an `Idempotency-Key` header, a repeat of the same request answers the first result and moves nothing.
     """
+    if idempotency_key:
+        from agentvault_registry.services.idempotency.cache import caller_key, developer_caller, run_once
+
+        who = developer_caller(current_admin.id)
+        # the ledger sends one correlation id once: derived from the key, a repeat after a lost answer is the same send
+        keyed = request if request.correlation_id else request.model_copy(
+            update={"correlation_id": str(uuid.uuid5(uuid.NAMESPACE_OID, caller_key(who, idempotency_key)))})
+        return await run_once("teg.treasury.cross_teg_fund", idempotency_key, request.model_dump(mode="json"),
+                              principal=who, response=http_response,
+                              run=lambda _attempt: cross_teg_treasury_fund(keyed, db, current_admin))
 
     # ── Origin-only guard (env-relaxable for sandbox testing) ──
     # PB-2: CROSS_TEG_FUND_ORIGIN_ALLOWLIST env var (default 'registry-a' so prod
@@ -12339,8 +12472,12 @@ async def cross_teg_treasury_fund(
         )
     target_url, target_cache_key_id = resolved
 
+    # an id made in this request is on no row yet: only a caller's own (or a key's) can name a fund the ledger holds
+    held = bool(request.correlation_id) and await _ledger_holds_this_fund(correlation_id, target_cache_key_id, request.amount)
+
     # D6-801 / SEC-18: the licence and the quarantine of the receiving peer, before anything moves
-    await _assert_cross_teg_fund_peer_may_receive(db, request.target_registry)
+    if not held:
+        await _assert_cross_teg_fund_peer_may_receive(db, request.target_registry)
 
     teg_admin_headers = {"Authorization": f"Bearer {TEG_ADMIN_API_KEY}"}
 
@@ -12383,7 +12520,7 @@ async def cross_teg_treasury_fund(
             current_balance = None
             treasury_did_for_mint = "did:theprotocol:teg_system_treasury"
 
-        if current_balance is not None and current_balance < amount_dec:
+        if not held and current_balance is not None and current_balance < amount_dec:
             shortage = amount_dec - current_balance
             if not _mint_on_demand_enabled():
                 # §MONEY-R19 / D9: refuse, and name the operator action. Minting to

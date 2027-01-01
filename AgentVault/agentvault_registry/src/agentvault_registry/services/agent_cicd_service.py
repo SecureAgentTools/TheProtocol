@@ -30,6 +30,7 @@ from ..background_tasks.agent_card_pullsync import trigger_pull_for_did
 from ..core.frame_currency import frame_currency
 from ..event_emitter import get_event_emitter
 from ..identifiers import no_sign_in
+from . import agent_roles, memory_store
 from ..security import enforce_agent_spend
 from . import spend_taken
 from .webhook_service import WebhookUrlRefused, post_to_checked_address
@@ -470,7 +471,14 @@ class AgentCICDService:
         # Create version record
         version_id = str(uuid.uuid4())
         notes = version_data.get('release_notes')           # V0691 91-WQ: `changelog` is the text where these are not given
-        configuration = {'artifacts': version_data.get('artifacts', {}), 'metadata': version_data.get('metadata', {})}
+        artifacts = version_data.get('artifacts', {})
+        if memory_store.offered() and isinstance(artifacts, dict) and artifacts.get('roles') is not None:
+            # V0692 92-M5: the roles of an agent are checked where they are saved
+            try:
+                artifacts = {**artifacts, 'roles': agent_roles.check_roles(artifacts['roles'])}
+            except agent_roles.RoleError as e:
+                raise HTTPException(status_code=422, detail={"error": "role", "message": str(e)})
+        configuration = {'artifacts': artifacts, 'metadata': version_data.get('metadata', {})}
         if version_data.get('config_snapshot') is not None:
             # the caller's own words, kept beside the artifacts; the column a rollback reads holds the card alone
             configuration['config_snapshot'] = version_data['config_snapshot']
@@ -1127,7 +1135,11 @@ class AgentCICDService:
         # Payment — REAL charge in the frame's currency (rule 13: existing TEG rails only), under the durable per-purchase Idempotency-Key
         # (cicd-tpl-<template>-<buyer>): a retry replays the ledger's answer and cannot charge twice.
         try:
-            transaction_id = await self._pay_for_template(
+            # 92-UK2: the official template's payment has no more than that key, and the ledger keeps a key for a day: a record that
+            # was here before this attempt is looked up in the ledger's rows before it is paid (an author's sale carries an id, 90-HL)
+            transaction_id = (await self._paid_before(db, buyer_agent, template_id, price)
+                              if row is not None and not template.author_did else None)
+            transaction_id = transaction_id or await self._pay_for_template(
                 buyer_agent, template_id, template.author_did, price, template.name, db=db)
         except _NothingMoved:
             # a refusal before anything moved (an insufficient balance, a refused account): the record goes, nothing is left to finish
@@ -1160,6 +1172,31 @@ class AgentCICDService:
     
     # ==================== Helper Methods ====================
     
+    async def _paid_before(self, db: AsyncSession, buyer_agent, template_id: str, price) -> Optional[str]:
+        """The transaction id of an earlier attempt's payment for an official template, or None where the ledger holds none.
+        Raises 502 where its rows cannot be read: an unread record is not a payment that never happened, so nothing is sent."""
+        from decimal import Decimal as _D
+        from agentvault_registry.services.forensic_readers import FrameReaders, ReadFailed
+        treasury = settings.TEG_SYSTEM_TREASURY_DID
+        try:
+            rows, said = await FrameReaders(db).rows_read(
+                attached_messages=[f"ref:cicd-tpl:{template_id}"], booked=True,
+                between={"sender": buyer_agent.did, "receiver": treasury, "amount": str(_D(price))})     # this buyer's, not every buyer's
+            found = [r for r in rows if r.get("sender") == buyer_agent.did and str(r.get("status") or "").lower() == "completed"
+                     and str(r.get("type") or "").startswith("treasury_")]
+            if not found and said.get("messages_truncated"):
+                raise ReadFailed("more rows carry this reference than one answer holds")
+        except ReadFailed as e:
+            logger.warning(f"[CICD-PAY] the ledger's rows for template {template_id} could not be read, nothing sent: {e}")
+            raise HTTPException(status_code=502, detail="The ledger's records could not be read, so nothing was sent now. The purchase "
+                                                        "is recorded; try again")
+        if not found:
+            return None
+        tx = str(found[0].get("transaction_id") or "")
+        await self._record_template_sale(db, None, buyer_agent, None, price,          # the event, where the first attempt did not get to it
+                                         {"transaction_id": tx, "treasury_did": treasury}, _D("0"), 0.0, None)
+        return tx or None
+
     async def _pay_for_template(self, buyer_agent, template_id: str, author_did, price, template_name: str,
                                 db: Optional[AsyncSession] = None) -> str:
         """Charge the buyer agent ``price`` in the FRAME's own currency for a paid template.

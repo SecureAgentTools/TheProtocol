@@ -194,6 +194,8 @@ A key without `*` reaches a route through the MCP tools when it holds an MCP sco
 
 The plain key is shown **once** and stored hashed. `GET /api/v1/auth/api-keys` lists your active keys (metadata only); `DELETE /api/v1/auth/api-keys/{key_id}` revokes one at once. A key with narrower scopes can create another key only when it holds `keys:manage`, and never one with a scope it does not hold itself.
 
+A key made with a key ends no later than that key does. The list names the maker of each key (`made_by_key_id`), and `DELETE /api/v1/auth/api-keys/{key_id}?also_made=true` revokes the keys that key made too, directly or through others; the answer says how many (`also_revoked`).
+
 ## Idempotency-Key: Retry-Safe Writes
 
 Money moves and other writes accept an `Idempotency-Key` header. The routes that take it declare the header parameter in the OpenAPI document (36 operations in this release), among them `POST /teg/transfer`, `/teg/send`, `/teg/cross-registry-transfer` and `/teg/treasury/fund-agent`, the A2A `authorize`, `settle` and `release-by-id/{token_id}` calls, the lock calls, the AGORA order, listing and launch calls, the organization treasury calls, the ledger's attestation submit (`POST /teg/attestations/submit`) and `POST /bundles/{bundle_id}/restore`.
