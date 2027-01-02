@@ -74,7 +74,7 @@ def test_the_policy_carries_the_flags_and_keeps_what_it_does_not_manage(tmp_path
     pol = fri.build_policy(a, existing)
     assert pol["edge"] == "caddy" and pol["domain"] == "harbor.example" and pol["posture"] == "sandbox"
     assert pol["wire_prod"] is False and pol["socket_group"] == "deploy" and pol["allowed_uids"] == [0, 1000]
-    assert pol["images"]["registry"] == ["agentvault2/registry:v0398"]
+    assert pol["images"]["registry"] == ["localhost/theprotocol/registry:v0398"]
     assert pol["mail"] == {"server": "smtp.example", "address": "noreply@harbor.example", "port": 587,
                            "token_file": "/root/.noreply_smtp_token"}
     assert pol["dns"] == existing["dns"] and pol["plan_timeout_s"] == 999, "unmanaged keys survive"
@@ -127,7 +127,7 @@ def test_a_dry_run_touches_nothing_and_ends_with_the_contract_line(tmp_path, cap
     assert '"edge": "caddy"' in out and "ExecStart=/usr/bin/python3 -u " + str(root) in out
     assert not (tmp_path / "stack").exists(), "a dry run creates nothing"
     assert "dry run: the policy that would be written" in out and "dry run: the unit that would be written" in out
-    assert '"wire_prod": false' in out and '"images": {' in out and '"agentvault2/registry:v0398"' in out
+    assert '"wire_prod": false' in out and '"images": {' in out and '"localhost/theprotocol/registry:v0398"' in out
 
 
 def test_an_incomplete_export_root_is_refused_with_exit_2(tmp_path, capsys):

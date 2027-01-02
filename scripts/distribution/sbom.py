@@ -2,7 +2,7 @@
 """sbom.py: the dependency licence scan and a CycloneDX SBOM for TheProtocol's distribution images, offline.
 
     python3 scripts/distribution/sbom.py \\
-        --image theprotocol/registry:stable --image theprotocol/teg-layer:stable --image theprotocol/event-store:stable \\
+        --image localhost/theprotocol/registry:stable --image localhost/theprotocol/teg-layer:stable --image localhost/theprotocol/event-store:stable \\
         --lockfile AgentVault/agentvault_registry/src/agentvault_registry/static/new_registry_frontend/package-lock.json \\
         --out dist/sbom
     python3 scripts/distribution/sbom.py --selftest

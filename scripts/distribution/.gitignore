@@ -1,0 +1,19 @@
+# What the kit's own tools write beside it on your machine: settings with passwords, backups that hold every key.
+# None of it may reach a commit. Anything the kit ships stays visible to git.
+.env
+.env.*
+!.env.example
+*.tar.gz
+*.tar.gz.tmp
+*.dump
+*.key
+.tp-*
+*.pem
+license.jwt
+*.local.yml
+/monitoring/secrets/
+# rendered for an operator or a registry of its own; the templates beside them carry no value
+/nginx/
+/pgbouncer.ini*
+/userlist.txt*
+/redis-users.acl*

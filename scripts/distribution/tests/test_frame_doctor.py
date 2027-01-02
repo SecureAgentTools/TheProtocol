@@ -4,6 +4,7 @@ refusal (Let's Encrypt cannot issue for a name that does not point here). The to
 memory are patched out: this pins the one decision, not the host."""
 import importlib.util
 import os
+import re
 from types import SimpleNamespace
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -108,11 +109,22 @@ def test_a_dangling_compose_link_is_found(tmp_path, monkeypatch):
 
 
 # kit beta.30 (agentvault2-7c, 2026-10-31; the dev machine's beta.29 run, finding 2): a downloaded kit's images are public
+def test_an_image_only_a_profile_starts_is_not_asked_for():
+    """95-KF: frame-up pulls what this list names and refuses when one cannot be pulled; the speech sidecar's image is on no
+    public host, so a clean server was refused."""
+    tdir = os.path.join(fd.EXPORT_ROOT, "templates", "frame-test")
+    assert re.search(r"(?m)^FT_SPEECH_IMAGE=\S+$", open(os.path.join(tdir, "frame-test.env.tmpl")).read())     # it is named there
+    got = fd.public_images()
+    assert not [i for i in got if "speech" in i]
+    assert {"caddy:2-alpine"} <= set(got) and any(i.startswith("nginx:") for i in got) and any("spire-server" in i for i in got)
+    assert any(i.startswith("postgres:") for i in got) and len(got) >= 8
+
+
 def test_the_default_images_prefix_is_the_public_namespace_unless_build_sh_made_all_six(monkeypatch):
     monkeypatch.delenv("IMAGE_REGISTRY", raising=False)
     assert fd.default_images_prefix("1.0.0-beta.30", inspect=lambda ref: False) == fd.PUBLIC_IMAGES_PREFIX
     assert fd.default_images_prefix("1.0.0-beta.30", inspect=lambda ref: True) == fd.LOCAL_IMAGES_PREFIX
-    five = lambda ref: not ref.startswith("theprotocol/directory:")   # one local image missing: the public namespace
+    five = lambda ref: not ref.startswith("localhost/theprotocol/directory:")   # one local image missing: the public namespace
     assert fd.default_images_prefix("1.0.0-beta.30", inspect=five) == fd.PUBLIC_IMAGES_PREFIX
     monkeypatch.setenv("IMAGE_REGISTRY", "registry.example.org/mine")
     assert fd.default_images_prefix("1.0.0-beta.30", inspect=lambda ref: True) == "registry.example.org/mine"

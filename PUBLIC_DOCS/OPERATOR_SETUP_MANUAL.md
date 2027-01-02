@@ -70,7 +70,7 @@ source (section 2b).
 ### 2b. Build from source
 
 `scripts/distribution/build.sh` builds six images from the repository, runs a boot check on each (the application
-must import and mount its routes) and tags them `theprotocol/<name>:<VERSION>`, `:latest` and `:stable`:
+must import and mount its routes) and tags them `localhost/theprotocol/<name>:<VERSION>`, `:latest` and `:stable`:
 
 ```
 registry      scripts/distribution/Dockerfile.registry.dist     <-  ./AgentVault
@@ -81,7 +81,7 @@ directory     directory/Dockerfile                              <-  ./directory
 cert-writer   nginx/Dockerfile.cert-writer                      <-  ./nginx
 ```
 
-`theprotocol/` is a **local** name, and it is what `docker-compose.standalone.yml` runs by default (`:stable`), so
+`localhost/theprotocol/` is a **local** name, and it is what `docker-compose.standalone.yml` runs by default (`:stable`), so
 nothing is pulled from anywhere. A tree you changed takes only `:<VERSION>`, so an experiment never becomes what a
 restart runs. `--registry <host/namespace>` (or `IMAGE_REGISTRY`) changes the prefix, and `--push` pushes, only to a
 registry you name. The registry image builds the web console itself in a Node.js stage (BuildKit is the only

@@ -3,11 +3,11 @@
   "allowed_uids": [1000],
   "domain": "example.com",
   "images": {
-    "registry": ["theprotocol/registry:1.0.0"],
-    "teg": ["theprotocol/teg-layer:1.0.0"],
-    "event_store": ["theprotocol/event-store:1.0.0"],
-    "auditor": ["theprotocol/auditor:1.0.0"],
-    "directory": ["theprotocol/directory:1.0.0"]
+    "registry": ["localhost/theprotocol/registry:1.0.0"],
+    "teg": ["localhost/theprotocol/teg-layer:1.0.0"],
+    "event_store": ["localhost/theprotocol/event-store:1.0.0"],
+    "auditor": ["localhost/theprotocol/auditor:1.0.0"],
+    "directory": ["localhost/theprotocol/directory:1.0.0"]
   },
   "wire_prod": false,
   "max_load": 40

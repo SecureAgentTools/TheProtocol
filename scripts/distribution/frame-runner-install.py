@@ -324,7 +324,7 @@ def build_parser():
     ap.add_argument("--export-root", required=True, help="the unpacked export (holds tools/, scripts/, templates/)")
     ap.add_argument("--stack-root", required=True, help="where frames and their operators live (frame-up's --stack-root)")
     ap.add_argument("--posture", choices=POSTURES, default="production")
-    ap.add_argument("--images-prefix", default="agentvault2", help="the tag namespace the export loaded the images under")
+    ap.add_argument("--images-prefix", default="localhost/theprotocol", help="the tag namespace the export loaded the images under")
     ap.add_argument("--version", default="", help="the images' tag; empty = no allowlist entries derived")
     for key, _ in IMAGE_KEYS:
         ap.add_argument(f"--image-{key.replace('_', '-')}", default="", dest=f"image_{key}",

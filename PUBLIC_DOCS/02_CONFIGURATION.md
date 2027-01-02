@@ -77,7 +77,7 @@ itself. Like the standalone generator, it keeps standard output empty.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `IMAGE_REGISTRY` | `theprotocol` | The prefix of the application images in the standalone compose, and the prefix `build.sh` tags with. `theprotocol` is a local name, so the default runs what you built. |
+| `IMAGE_REGISTRY` | `localhost/theprotocol` | The prefix of the application images in the standalone compose, and the prefix `build.sh` tags with. A name under `localhost/` is only local, so the default runs what you built. |
 | `IMAGES_PREFIX` | `images.theprotocol.cloud` | The same prefix in the operator compose. The frame's provisioner writes the frame's own image host, or the local prefix of a frame whose images are local tags. |
 | `VERSION` | `stable` | The image tag, in both composes. `build.sh` tags every build with the kit's version, `latest` and `stable`; the provisioner writes the version its frame runs. |
 | `REGISTRY_HTTP_PORT` | `8000` | Standalone compose: the host port of the registry's plain HTTP. The container still listens on 8000. |

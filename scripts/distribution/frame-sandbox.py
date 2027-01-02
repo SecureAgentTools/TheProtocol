@@ -361,7 +361,7 @@ def fixture_secrets_file(stack_root, first):
 # ── the steps ───────────────────────────────────────────────────────────────────────────────────────────────────────
 def run_frame_up(a, parent, sb, lanes, fixtures, progress):
     """frame-up --sandbox-of, streaming its output into this job's log and its driver's step names into notes."""
-    prefix, version = (parent.get("images") or "theprotocol/*:dev").split("/*:", 1) if "/*:" in (parent.get("images") or "") else ("theprotocol", "dev")
+    prefix, version = parent["images"].split("/*:", 1) if "/*:" in (parent.get("images") or "") else ("localhost/theprotocol", "dev")
     argv = [sys.executable, "-u", os.path.join(HERE, "frame-up.py"), "--name", sb["name"], "--sandbox-of", parent["name"],
             "--public-name", sb["public_name"], "--ticker", sb["ticker"], "--currency-name", "Sandbox Unit",
             "--admin-email", f"admin@{sb['public_name']}", "--frame-label", sb["label"],

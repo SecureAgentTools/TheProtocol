@@ -26,7 +26,7 @@ IMAGES = ("registry", "teg-layer", "event-store", "auditor", "directory", "cert-
 # public, in the release channel's namespace (scripts/frame_kit/publish.py pushes them there), so that is the default;
 # the local names build.sh makes win when all six are on this host; IMAGE_REGISTRY or --images-prefix name another.
 PUBLIC_IMAGES_PREFIX = "images.theprotocol.cloud/theprotocol"
-LOCAL_IMAGES_PREFIX = "theprotocol"
+LOCAL_IMAGES_PREFIX = "localhost/theprotocol"      # build.sh's: a name without a host would be Docker Hub's, where we publish nothing
 PUBLIC_IMAGES = ("docker:cli", "alpine/openssl@sha256:045a40a53b8e283cff95052e0c39f256b7467d48c7445260d4f180fc0e767999", "ghcr.io/spiffe/spire-server:1.15.3",
                  "ghcr.io/spiffe/spire-agent:1.15.3", "nginx:1.30.5-alpine")
 # the helper images the standup driver `docker run`s (its HELPER_IMAGES: two names, kept in step by hand)
@@ -36,8 +36,8 @@ DRIVER_HELPERS = ("docker:cli", "alpine/openssl@sha256:045a40a53b8e283cff95052e0
 def public_images():
     """§EXTTEST (beta.26): every public image a standup pulls, read from the kit's own templates (the frame compose's literal
     `image:` lines, its ${FT_*_IMAGE} lines resolved from the env template's literal defaults, the edge's Caddy) plus the
-    driver's helpers; the release's own images ({{...}} placeholders, or no default at all) are not public. PUBLIC_IMAGES
-    stays the fallback when the templates cannot be read."""
+    driver's helpers, without the services that only a compose profile starts; the release's own images ({{...}} placeholders,
+    or no default at all) are not public. PUBLIC_IMAGES stays the fallback when the templates cannot be read."""
     try:
         tdir = os.path.join(EXPORT_ROOT, "templates", "frame-test")
         env = {}
@@ -47,6 +47,8 @@ def public_images():
                 env[m.group(1)] = m.group(2)
         text = open(os.path.join(tdir, "docker-compose.frame-test.yml.tmpl"), encoding="utf-8").read()
         text += "\n" + open(os.path.join(HERE, "frame-edge.compose.yml.tmpl"), encoding="utf-8").read()
+        # a service under a compose profile (the speech sidecar) is not started by a standup, and its image is on no public host
+        text = "".join(b for b in re.split(r"(?m)^(?=  \S[^\n]*:\s*$)", text) if not re.search(r"(?m)^    profiles:", b))
         out = []
         for ref in re.findall(r"^\s*image:\s*(\S+)\s*$", text, re.M):
             m = re.fullmatch(r"\$\{(FT_[A-Z0-9_]*IMAGE)(?::-[^}]*)?\}", ref)
@@ -252,7 +254,7 @@ def checks(a):
     for name in IMAGES:
         ref = f"{a.images_prefix}/{name}:{a.version}"
         if run(["docker", "image", "inspect", ref])[0] != 0:
-            if "/" in a.images_prefix:   # a registry prefix: frame-up pulls the release's images itself (since beta.26)
+            if "/" in a.images_prefix and a.images_prefix != LOCAL_IMAGES_PREFIX:   # a registry prefix: frame-up pulls the release's images itself (since beta.26)
                 notes.append(f"image {ref} is not on this host yet: frame-up pulls it (with retries).")
             else:
                 problems.append(f"image {ref} is not on this host: run `./build.sh` in scripts/distribution first (or name --images-prefix/--version).")

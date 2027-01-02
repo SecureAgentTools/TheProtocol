@@ -16,9 +16,9 @@ COMPOSE = """services:
   larchsbx-cert-writer:
     image: ${FT_CERT_WRITER_IMAGE:-agentvault2-cert-writer-test-a:latest}
   larchsbx-event-store:
-    image: ${FT_ES_IMAGE:-theprotocol/event-store:1.0.0}
+    image: ${FT_ES_IMAGE:-localhost/theprotocol/event-store:1.0.0}
   larchsbx-registry:
-    image: ${FT_REG_IMAGE:-theprotocol/registry:1.0.0}
+    image: ${FT_REG_IMAGE:-localhost/theprotocol/registry:1.0.0}
   larchsbx-redis:
     image: redis:7-alpine
   larchsbx-auditor-cert-writer:
@@ -27,7 +27,9 @@ COMPOSE = """services:
 
 
 def test_retag_keeps_the_repository_and_changes_the_tag():
-    assert fu.retag("theprotocol/registry:1.0.0-beta.6-dev3", "1.0.0-mine.1") == "theprotocol/registry:1.0.0-mine.1"
+    assert fu.retag("localhost/theprotocol/registry:1.0.0-beta.6-dev3", "1.0.0-mine.1") == "localhost/theprotocol/registry:1.0.0-mine.1"
+    # a frame from a kit before beta.48: its next local build is found under the name build.sh gives it now
+    assert fu.retag("theprotocol/registry:1.0.0-beta.6-dev3", "1.0.0-mine.1") == "localhost/theprotocol/registry:1.0.0-mine.1"
     assert fu.retag("images.example.org/ns/registry:v1", "v2") == "images.example.org/ns/registry:v2"
     assert fu.retag("", "v2") is None and fu.retag("registry@sha256:abc", "v2") is None
 
@@ -48,10 +50,10 @@ def test_only_a_sandbox_is_updated():
 
 def test_upsert_env_keeps_the_files_mode(tmp_path):
     p = tmp_path / ".env.frame-test"
-    p.write_text("A=1\nFT_REG_IMAGE=theprotocol/registry:1.0.0\n")
+    p.write_text("A=1\nFT_REG_IMAGE=localhost/theprotocol/registry:1.0.0\n")
     os.chmod(p, 0o600)
-    fu.upsert_env(str(p), {"FT_REG_IMAGE": "theprotocol/registry:2.0.0", "VERSION": "2.0.0"})
-    assert p.read_text() == "A=1\nFT_REG_IMAGE=theprotocol/registry:2.0.0\nVERSION=2.0.0\n"
+    fu.upsert_env(str(p), {"FT_REG_IMAGE": "localhost/theprotocol/registry:2.0.0", "VERSION": "2.0.0"})
+    assert p.read_text() == "A=1\nFT_REG_IMAGE=localhost/theprotocol/registry:2.0.0\nVERSION=2.0.0\n"
     assert stat.S_IMODE(os.stat(p).st_mode) == 0o600
 
 
@@ -60,12 +62,12 @@ def _frame(tmp_path, posture):
     sd = tmp_path / "zz-1788800000"
     sd.mkdir()
     (sd / "frame-up.json").write_text(json.dumps({"ports": {"registry": 1, "es": 2}}))
-    (sd / ".env.frame-test").write_text(f"FRAME_POSTURE={posture}\nFT_REG_IMAGE=theprotocol/registry:1.0.0-beta.20\n")
+    (sd / ".env.frame-test").write_text(f"FRAME_POSTURE={posture}\nFT_REG_IMAGE=localhost/theprotocol/registry:1.0.0-beta.20\n")
     (sd / "docker-compose.frame-test.yml").write_text(COMPOSE)
     (sd / "frame-update.json").write_text(json.dumps([{
         "at": "2026-10-16T10:00:00Z", "release": "1.0.0-beta.20", "rollback_note": "the image alone",
-        "from": {"FT_REG_IMAGE": "theprotocol/registry:1.0.0-beta.19"},
-        "to": {"FT_REG_IMAGE": "theprotocol/registry:1.0.0-beta.20"}}]))
+        "from": {"FT_REG_IMAGE": "localhost/theprotocol/registry:1.0.0-beta.19"},
+        "to": {"FT_REG_IMAGE": "localhost/theprotocol/registry:1.0.0-beta.20"}}]))
     return sd
 
 
@@ -76,7 +78,7 @@ def test_a_release_on_a_production_frame_can_be_rolled_back(tmp_path, monkeypatc
     applied = []
     monkeypatch.setattr(fu, "apply", lambda rec, sd_, name, env, reason: applied.append(env) or ({}, 0.0, 0.0))
     assert fu.main(["--name", "zz", "--rollback", "--stack-root", str(tmp_path)]) == 0
-    assert applied == [{"FT_REG_IMAGE": "theprotocol/registry:1.0.0-beta.19"}]
+    assert applied == [{"FT_REG_IMAGE": "localhost/theprotocol/registry:1.0.0-beta.19"}]
     assert json.loads((sd / "frame-update.json").read_text()) == []
 
 

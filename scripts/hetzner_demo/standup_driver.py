@@ -143,21 +143,22 @@ def pull_missing(images, attempts=3):
 KIT_LATEST = os.getenv("FRAME_KIT_LATEST", "/opt/theprotocol/frame-kit/public/latest.json")
 KIT_IMAGE_SETTINGS = (("FRAME_TEST_AUDITOR_IMAGE", "auditor_image", "auditor"),
                       ("FRAME_TEST_DIRECTORY_IMAGE", "directory_image", "directory"))
+PUBLISHED_IMAGES = "images.theprotocol.cloud/theprotocol"
 _KIT_VERSION_RE = re.compile(r"^[0-9][0-9A-Za-z.+-]{0,39}$")
 # a service started only under a compose profile (the speech sidecar, "speech") is not started by the standup, so its image is not asked for
 PROFILE_ONLY_IMAGE_KEYS = ("FT_SPEECH_IMAGE",)
 
 
 def kit_image_defaults(path=None):
-    """{"auditor": "theprotocol/auditor:<v>", "directory": "theprotocol/directory:<v>"} for the version the kit publishes in its
-    latest.json, or {} when it names none this driver can use (no file, no version, a version that is not a plain version)."""
+    """{"auditor": "<public names>/auditor:<v>", "directory": "<public names>/directory:<v>"} for the version the kit publishes in its
+    latest.json, under the address it is published at (a name without a host would be Docker Hub's, where we publish nothing), or {} when it names none this driver can use (no file, no version, a version that is not a plain version)."""
     try:
         v = json.load(open(path or KIT_LATEST)).get("version")
     except (OSError, ValueError, AttributeError):
         return {}
     if not isinstance(v, str) or not _KIT_VERSION_RE.match(v):
         return {}
-    return {name: f"theprotocol/{name}:{v}" for _key, _attr, name in KIT_IMAGE_SETTINGS}
+    return {name: f"{PUBLISHED_IMAGES}/{name}:{v}" for _key, _attr, name in KIT_IMAGE_SETTINGS}
 
 
 def apply_kit_images(ctx, env=None, kit=None):
@@ -1619,7 +1620,7 @@ def _h(url):
 
 def _version_tag(args) -> str:
     """What an operator's compose pulls: `<prefix>/registry:${VERSION}`. On the network the docker tag IS the card's constant;
-    under --own-host (§HELLOFRAME) the export's images are tagged by release (theprotocol/registry:1.0.0-beta.4) while the
+    under --own-host (§HELLOFRAME) the export's images are tagged by release (localhost/theprotocol/registry:1.0.0-beta.4) while the
     card keeps the constant, so VERSION is the docker tag of the registry image the frame runs."""
     if getattr(args, "own_host", False) and ":" in (args.registry_image or "").rsplit("/", 1)[-1]:
         return args.registry_image.rsplit(":", 1)[1]

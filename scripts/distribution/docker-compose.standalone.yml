@@ -3,7 +3,7 @@
 # 11 containers plus redpanda-init (runs once and exits). ~3GB RAM. Full sovereignty. Issuance enabled.
 #
 # Usage:
-#   ./build.sh                                   # builds theprotocol/{registry,teg-layer,event-store}:stable locally
+#   ./build.sh                                   # builds localhost/theprotocol/{registry,teg-layer,event-store}:stable
 #   ./operator-setup.sh my-registry standalone   # writes .env.operator (calls generate-operator-env.sh)
 #   docker compose -f docker-compose.standalone.yml --env-file .env.operator up -d
 #
@@ -19,7 +19,7 @@ services:
   # Registry — FastAPI backend + Vue frontend
   # ────────────────────────────────────────────────────────────
   registry:
-    image: ${IMAGE_REGISTRY:-theprotocol}/registry:${VERSION:-stable}
+    image: ${IMAGE_REGISTRY:-localhost/theprotocol}/registry:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-registry
     restart: unless-stopped
     # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
@@ -105,7 +105,7 @@ services:
   # TEG Layer — Token Exchange Gateway
   # ────────────────────────────────────────────────────────────
   teg-layer:
-    image: ${IMAGE_REGISTRY:-theprotocol}/teg-layer:${VERSION:-stable}
+    image: ${IMAGE_REGISTRY:-localhost/theprotocol}/teg-layer:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-teg
     restart: unless-stopped
     # gunicorn (or uvicorn) gets the stop signal itself and may finish what is under way (90-TA)
@@ -148,7 +148,7 @@ services:
   # Event Store — Immutable CQRS ledger
   # ────────────────────────────────────────────────────────────
   event-store:
-    image: ${IMAGE_REGISTRY:-theprotocol}/event-store:${VERSION:-stable}
+    image: ${IMAGE_REGISTRY:-localhost/theprotocol}/event-store:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-event-store
     restart: unless-stopped
     environment:
@@ -225,6 +225,9 @@ services:
     image: postgres:16.15-alpine
     container_name: ${REGISTRY_NAME:-operator}-teg-db
     restart: unless-stopped
+    # the TEG runs under a 15 s statement timeout and stops at its start when its database does not set one (main.py's check of its
+    # engine), as in the operator's file; without this line a standalone stack never came up (95-BK)
+    command: postgres -c statement_timeout=15000
     environment:
       POSTGRES_DB: teg_layer
       POSTGRES_USER: teg
@@ -320,7 +323,7 @@ services:
   # make `docker exec <op>-redpanda rpk ...` authenticate as the store's user. No port reaches the host.
   # ────────────────────────────────────────────────────────────
   redpanda:
-    image: docker.redpanda.com/redpandadata/redpanda:v26.2.3
+    image: redpandadata/redpanda:v26.2.3
     container_name: ${REGISTRY_NAME:-operator}-redpanda
     restart: unless-stopped
     environment:
@@ -360,7 +363,7 @@ services:
 
   redpanda-init:
     # the three ledger topics with explicit partitions, before the store's first connect; one-shot, idempotent
-    image: docker.redpanda.com/redpandadata/redpanda:v26.2.3
+    image: redpandadata/redpanda:v26.2.3
     container_name: ${REGISTRY_NAME:-operator}-redpanda-init
     restart: "no"
     environment:
@@ -414,7 +417,7 @@ services:
       - operator-net
 
   auditor:
-    image: ${IMAGE_REGISTRY:-theprotocol}/auditor:${VERSION:-stable}
+    image: ${IMAGE_REGISTRY:-localhost/theprotocol}/auditor:${VERSION:-stable}
     container_name: ${REGISTRY_NAME:-operator}-auditor
     restart: unless-stopped
     environment:

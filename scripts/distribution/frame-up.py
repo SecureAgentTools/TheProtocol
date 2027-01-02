@@ -180,7 +180,7 @@ def pull_images(a, attempts=3):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     first = a.images_prefix.split("/", 1)[0]
-    remote = "/" in a.images_prefix and ("." in first or ":" in first or first == "localhost")
+    remote = "/" in a.images_prefix and a.images_prefix != mod.LOCAL_IMAGES_PREFIX and ("." in first or ":" in first or first == "localhost")
     refs = ([f"{a.images_prefix}/{n}:{a.version}" for n in mod.IMAGES] if remote else []) + list(mod.public_images())
 
     def present(ref):

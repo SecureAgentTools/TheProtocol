@@ -46,9 +46,10 @@ cd scripts/distribution
 ```
 
 `build.sh` builds six images (`registry`, `teg-layer`, `event-store`, `auditor`, `directory` and `cert-writer`), starts
-each one once to prove it imports its application, and tags them `theprotocol/<name>` with the kit's version, `latest`
-and `stable`. `theprotocol/` is a local name: nothing is pulled from or pushed to anyone's image registry, and the
-standalone compose runs `theprotocol/<name>:stable` by default. The first build takes a while; later builds reuse
+each one once to prove it imports its application, and tags them `localhost/theprotocol/<name>` with the kit's version, `latest`
+and `stable`. A name under `localhost/` is only local: Docker asks no image registry outside your machine for it, and
+the standalone compose runs `localhost/theprotocol/<name>:stable` by default. If you built with a kit before
+1.0.0-beta.48, run `./build.sh` once more, because those images carry the older name. The first build takes a while; later builds reuse
 Docker's cache.
 
 A kit unpacked from a release carries a list of its own files (`KIT_FILES.sha256`), and a build of a tree that differs

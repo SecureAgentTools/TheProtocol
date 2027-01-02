@@ -94,9 +94,13 @@ def upsert_env(path, pairs):
 
 
 def retag(ref, version):
-    """<repo>:<old> -> <repo>:<version>; None for a value that is not a plain image reference."""
+    """<repo>:<old> -> <repo>:<version>, as build.sh names it; None for a value that is not a plain image reference. A frame
+    from a kit before 1.0.0-beta.48 names its local images without a host, which Docker reads as Docker Hub's."""
     m = IMAGE_REF.match(ref or "")
-    return f"{m.group('repo')}:{version}" if m else None
+    if not m:
+        return None
+    repo = m.group("repo")
+    return f"{'localhost/' if repo.startswith('theprotocol/') else ''}{repo}:{version}"
 
 
 def fetch_channel():

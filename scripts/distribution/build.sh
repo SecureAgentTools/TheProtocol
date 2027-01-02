@@ -7,8 +7,9 @@
 # the frame kit, §SOVKIT 2026-09-14) and PREFIX/cert-writer (the SVID writer every mTLS terminator of a federated frame
 # runs beside it, §HELLOFRAME 2026-09-18), each tagged :VERSION, :latest and :stable (a tree that differs from the
 # release it was downloaded as takes :VERSION only, see the provenance block).
-# PREFIX is --registry, else $IMAGE_REGISTRY, else "theprotocol": a LOCAL name, so by default nothing is pulled from or
-# pushed to anyone's image registry. docker-compose.standalone.yml defaults to the same prefix and to :stable, so
+# PREFIX is --registry, else $IMAGE_REGISTRY, else "localhost/theprotocol": a name that is only local. Docker reads a name
+# without a host in front as Docker Hub's, where we publish nothing; under localhost/ it asks this machine alone,
+# so nothing is pulled from or pushed to anyone's image registry. docker-compose.standalone.yml defaults to the same prefix and to :stable, so
 #
 #   ./build.sh && docker compose -f docker-compose.standalone.yml --env-file .env.operator up -d
 #
@@ -37,7 +38,7 @@ if $PUSH && [[ -z "${REGISTRY}" ]]; then
     echo "ERROR: --push needs --registry <host/namespace> (or IMAGE_REGISTRY). The default prefix is a local name."
     exit 1
 fi
-REGISTRY="${REGISTRY:-theprotocol}"
+REGISTRY="${REGISTRY:-localhost/theprotocol}"
 VERSION="${VERSION:-$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null || echo 'dev')}"
 read -r -a EXTRA_FLAGS <<< "${DOCKER_BUILD_FLAGS:-}"
 

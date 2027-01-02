@@ -6,7 +6,7 @@ no longer here. Sandbox Gallery's standup without FRAME_TEST_AUDITOR_IMAGE / FRA
 compose up on a refused pull. The kit's latest.json names its version (1.0.0-beta.39) and theprotocol/auditor and theprotocol/directory
 carry that tag; the kit's own frame-up.py sets both from it.
 
-  * kit_image_defaults: theprotocol/<name>:<version> from the kit's latest.json; nothing from a missing file, no version, or a version
+  * kit_image_defaults: images.theprotocol.cloud/theprotocol/<name>:<version> from the kit's latest.json; nothing from a missing file, no version, or a version
     that is not a plain version;
   * apply_kit_images: the kit's image for each setting the operator left unset, never over a setting given;
   * template_image_literals: the env template's outright FT_*_IMAGE lines, not a {{placeholder}}, not the speech sidecar (a profile-only
@@ -43,8 +43,8 @@ def _latest(tmp_path, body):
 
 def test_the_kit_images_follow_the_version_the_kit_publishes(tmp_path):
     p = _latest(tmp_path, {"version": "1.0.0-beta.39", "releases": []})
-    assert drv.kit_image_defaults(p) == {"auditor": "theprotocol/auditor:1.0.0-beta.39",
-                                         "directory": "theprotocol/directory:1.0.0-beta.39"}
+    assert drv.kit_image_defaults(p) == {"auditor": "images.theprotocol.cloud/theprotocol/auditor:1.0.0-beta.39",
+                                         "directory": "images.theprotocol.cloud/theprotocol/directory:1.0.0-beta.39"}
 
 
 def test_no_kit_version_names_no_image(tmp_path):
@@ -56,12 +56,12 @@ def test_no_kit_version_names_no_image(tmp_path):
 
 
 def test_a_setting_the_operator_gives_wins_and_an_unset_one_takes_the_kits():
-    kit = {"auditor": "theprotocol/auditor:1.0.0-beta.39", "directory": "theprotocol/directory:1.0.0-beta.39"}
+    kit = {"auditor": "images.theprotocol.cloud/theprotocol/auditor:1.0.0-beta.39", "directory": "images.theprotocol.cloud/theprotocol/directory:1.0.0-beta.39"}
     ctx = types.SimpleNamespace(auditor_image="agentvault2-auditor:sovkit1", directory_image="theprotocol-directory:sovkit1")
-    taken = drv.apply_kit_images(ctx, env={"FRAME_TEST_AUDITOR_IMAGE": "theprotocol/auditor:1.0.0-beta.38"}, kit=kit)
+    taken = drv.apply_kit_images(ctx, env={"FRAME_TEST_AUDITOR_IMAGE": "images.theprotocol.cloud/theprotocol/auditor:1.0.0-beta.38"}, kit=kit)
     assert ctx.auditor_image == "agentvault2-auditor:sovkit1"        # the provisioner already read the operator's setting
-    assert ctx.directory_image == "theprotocol/directory:1.0.0-beta.39"
-    assert taken == {"directory": "theprotocol/directory:1.0.0-beta.39"}
+    assert ctx.directory_image == "images.theprotocol.cloud/theprotocol/directory:1.0.0-beta.39"
+    assert taken == {"directory": "images.theprotocol.cloud/theprotocol/directory:1.0.0-beta.39"}
     ctx2 = types.SimpleNamespace(auditor_image="a", directory_image="d")
     assert drv.apply_kit_images(ctx2, env={}, kit={}) == {} and (ctx2.auditor_image, ctx2.directory_image) == ("a", "d")
 
