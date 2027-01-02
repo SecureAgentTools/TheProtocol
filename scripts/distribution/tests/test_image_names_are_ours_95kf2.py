@@ -62,7 +62,9 @@ def test_the_build_and_the_commands_agree_on_the_local_name():
     assert host_of(local + "/registry:1") == "localhost"
     assert load("frame-doctor").LOCAL_IMAGES_PREFIX == local
     assert f'IMAGE_REGISTRY:-{local}}}' in (DIST / "docker-compose.standalone.yml").read_text()
-    assert f'BUILT_IMAGES = "{local}"' in (ROOT / "scripts" / "frame_kit" / "publish.py").read_text()
+    publisher = ROOT / "scripts" / "frame_kit" / "publish.py"   # ours alone: neither the public repository nor the kit carries it
+    if publisher.is_file():
+        assert f'BUILT_IMAGES = "{local}"' in publisher.read_text()
     assert f'else ("{local}", "dev")' in (DIST / "frame-sandbox.py").read_text()
     assert f'"--images-prefix", default="{local}"' in (DIST / "frame-runner-install.py").read_text()
 
